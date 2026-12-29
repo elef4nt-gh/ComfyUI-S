@@ -25,6 +25,7 @@ final class Hub: @unchecked Sendable {
         lock.lock()
         clients.removeValue(forKey: id)?.finish()
         lock.unlock()
+        LogCapture.shared.subscribe(id, false)
     }
 
     private func deliver(_ msg: WSOut, to: String?) {

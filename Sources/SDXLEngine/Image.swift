@@ -40,7 +40,7 @@ public struct Image {
             throw ImageError.unableToOpen
         }
 
-        self.init(image: image)
+        self.init(image: image, maximumEdge: maximumEdge)
     }
 
     /// Create an image from a CGImage
@@ -67,8 +67,8 @@ public struct Image {
         }
 
         // size must be multiples of 64 -- coerce without regard to aspect ratio
-        width = width - width % 64
-        height = height - height % 64
+        width = max(64, width - width % 64)
+        height = max(64, height - height % 64)
 
         var raster = Data(count: width * 4 * height)
         raster.withUnsafeMutableBytes { ptr in
@@ -144,8 +144,11 @@ public struct Image {
     public func save(url: URL) throws {
         let uti = UTType(filenameExtension: url.pathExtension) ?? UTType.png
 
-        let destination = CGImageDestinationCreateWithURL(
-            url as CFURL, uti.identifier as CFString, 1, nil)!
+        guard let destination = CGImageDestinationCreateWithURL(
+            url as CFURL, uti.identifier as CFString, 1, nil)
+        else {
+            throw ImageError.failedToSave
+        }
         CGImageDestinationAddImage(destination, asCGImage(), nil)
         if !CGImageDestinationFinalize(destination) {
             throw ImageError.failedToSave

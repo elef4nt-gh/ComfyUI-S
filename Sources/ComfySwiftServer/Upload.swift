@@ -28,10 +28,21 @@ func parseMultipart(_ body: Data, contentType: String) -> [MultipartPart] {
         let headers = String(decoding: chunk[chunk.startIndex ..< h.lowerBound], as: UTF8.self)
         let content = Data(chunk[h.upperBound...])
         func field(_ key: String) -> String? {
-            guard let r = headers.range(of: key + "=\"") else { return nil }
-            let rest = headers[r.upperBound...]
-            guard let end = rest.firstIndex(of: "\"") else { return nil }
-            return String(rest[..<end])
+            let token = key + "=\""
+            var search = headers.startIndex ..< headers.endIndex
+            while let r = headers.range(of: token, range: search) {
+                let okBoundary = r.lowerBound == headers.startIndex || {
+                    let prev = headers[headers.index(before: r.lowerBound)]
+                    return prev == ";" || prev == " " || prev == "\t"
+                }()
+                if okBoundary {
+                    let rest = headers[r.upperBound...]
+                    guard let end = rest.firstIndex(of: "\"") else { return nil }
+                    return String(rest[..<end])
+                }
+                search = r.upperBound ..< headers.endIndex
+            }
+            return nil
         }
         if let name = field("name") { parts.append(MultipartPart(name: name, filename: field("filename"), data: content)) }
     }
@@ -57,7 +68,7 @@ func storeUpload(_ parts: [MultipartPart], env: Environment) throws -> JSON {
         var i = 1
         while FileManager.default.fileExists(atPath: target.path) {
             if let existing = try? Data(contentsOf: target), existing == file.data { break }
-            filename = "\(base) (\(i)).\(ext)"
+            filename = ext.isEmpty ? "\(base) (\(i))" : "\(base) (\(i)).\(ext)"
             target = folder.appending(path: filename)
             i += 1
         }

@@ -190,4 +190,18 @@ final class ParserTests: XCTestCase {
         let truncated = try write("trunc.onnx", Data([0x3A, 0x05, 0x0A]))
         XCTAssertThrowsError(try ONNXLite(url: truncated))
     }
+
+    // MARK: - Image
+
+    func testImageHandlesTinyImageAndUnwritableSavePath() throws {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+        let cg = ctx.makeImage()!
+        let img = Image(image: cg)
+        XCTAssertEqual(img.data.shape, [64, 64, 3])
+        XCTAssertThrowsError(try img.save(url: tempDir))
+    }
 }
