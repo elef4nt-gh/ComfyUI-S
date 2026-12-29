@@ -127,6 +127,7 @@ public enum AneProgram {
         if fm.fileExists(atPath: url.appendingPathComponent("coremldata.bin").path) { return url }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let tmp = dir.appendingPathComponent(".tmp-\(UUID().uuidString).mlmodelc")
+        defer { if fm.fileExists(atPath: tmp.path) { try? fm.removeItem(at: tmp) } }
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         try mil().data(using: .utf8)!.write(to: tmp.appendingPathComponent("model.mil"))
         try description(inputs: inputs, outputs: outputs).write(to: tmp.appendingPathComponent("coremldata.bin"))
@@ -141,70 +142,5 @@ public enum AneProgram {
         return try write(name: "mm\(mode.rawValue)_\(n)x\(k)_m\(m)_p\(p)", mil: { mil(n: n, k: k, m: m, pieces: p, mode: mode) },
                          inputs: [Port(name: "w", shape: [1, 1, n, k], int8: mode != .h), Port(name: "x", shape: [1, 1, m, k], int8: mode == .q)],
                          outputs: [Port(name: "mm", shape: [1, 1, m, n], int8: false)], in: dir)
-    }
-
-    /// GEGLU feed-forward (SDXL transformer blocks), int8 weights, fp16 activations:
-    /// a = x·w1ᵀ·s1 + b1, g = x·w2ᵀ·s2 + b2, h = a·gelu(g), out = h·w3ᵀ·s3 + b3.
-    /// w1, w2: int8 [H, D]; w3: int8 [D, H]; s*, b*: fp16 [1,1,1,N] (row scales already divided by the program's
-    /// dequantize scale); x: fp16 [1,1,M,D] -> out fp16 [1,1,M,D].
-    public static func gegluFeedForward(d: Int, h: Int, m: Int, in dir: URL) throws -> URL {
-        let inputs = [
-            Port(name: "x", shape: [1, 1, m, d], int8: false),
-            Port(name: "w1", shape: [1, 1, h, d], int8: true), Port(name: "w2", shape: [1, 1, h, d], int8: true),
-            Port(name: "w3", shape: [1, 1, d, h], int8: true),
-            Port(name: "s1", shape: [1, 1, 1, h], int8: false), Port(name: "b1", shape: [1, 1, 1, h], int8: false),
-            Port(name: "s2", shape: [1, 1, 1, h], int8: false), Port(name: "b2", shape: [1, 1, 1, h], int8: false),
-            Port(name: "s3", shape: [1, 1, 1, d], int8: false), Port(name: "b3", shape: [1, 1, 1, d], int8: false),
-        ]
-        let out = Port(name: "out", shape: [1, 1, m, d], int8: false)
-        let gm = ProcessInfo.processInfo.environment["ANE_GELU"] ?? "EXACT"
-        return try write(name: "geglu_\(d)x\(h)_m\(m)_\(gm)_t\(ProcessInfo.processInfo.environment["ANE_TILE"] ?? "0")", mil: {
-            func t(_ s: [Int]) -> String { "tensor<fp16, [\(s.map(String.init).joined(separator: ", "))]>" }
-            let c1 = String(format: "%a", weightScale(k: d, mode: .w)), c3 = String(format: "%a", weightScale(k: h, mode: .w))
-            let tile = Int(ProcessInfo.processInfo.environment["ANE_TILE"] ?? "0") ?? 0
-            var body = [
-                "fp16 c1 = const()[name = string(\"c1\"), val = fp16(\(c1))];",
-                "fp16 c3 = const()[name = string(\"c3\"), val = fp16(\(c3))];",
-                "bool tt = const()[name = string(\"tt\"), val = bool(true)];",
-                "bool ff = const()[name = string(\"ff\"), val = bool(false)];",
-                "string gm = const()[name = string(\"gm\"), val = string(\"\(gm)\")];",
-                "\(t([1, 1, h, d])) w1d = dequantize(input = w1, scale = c1)[name = string(\"w1d\")];",
-                "\(t([1, 1, h, d])) w2d = dequantize(input = w2, scale = c1)[name = string(\"w2d\")];",
-                "\(t([1, 1, d, h])) w3d = dequantize(input = w3, scale = c3)[name = string(\"w3d\")];",
-            ]
-            func chain(_ x: String, _ r: Int, _ sfx: String, out: String) {
-                body += [
-                    "\(t([1, 1, r, h])) a0\(sfx) = matmul(transpose_x = ff, transpose_y = tt, x = \(x), y = w1d)[name = string(\"a0\(sfx)\")];",
-                    "\(t([1, 1, r, h])) a1\(sfx) = mul(x = a0\(sfx), y = s1)[name = string(\"a1\(sfx)\")];",
-                    "\(t([1, 1, r, h])) a\(sfx) = add(x = a1\(sfx), y = b1)[name = string(\"a\(sfx)\")];",
-                    "\(t([1, 1, r, h])) g0\(sfx) = matmul(transpose_x = ff, transpose_y = tt, x = \(x), y = w2d)[name = string(\"g0\(sfx)\")];",
-                    "\(t([1, 1, r, h])) g1\(sfx) = mul(x = g0\(sfx), y = s2)[name = string(\"g1\(sfx)\")];",
-                    "\(t([1, 1, r, h])) g2\(sfx) = add(x = g1\(sfx), y = b2)[name = string(\"g2\(sfx)\")];",
-                    "\(t([1, 1, r, h])) g\(sfx) = gelu(mode = gm, x = g2\(sfx))[name = string(\"g\(sfx)\")];",
-                    "\(t([1, 1, r, h])) hh\(sfx) = mul(x = a\(sfx), y = g\(sfx))[name = string(\"hh\(sfx)\")];",
-                    "\(t([1, 1, r, d])) o0\(sfx) = matmul(transpose_x = ff, transpose_y = tt, x = hh\(sfx), y = w3d)[name = string(\"o0\(sfx)\")];",
-                    "\(t([1, 1, r, d])) o1\(sfx) = mul(x = o0\(sfx), y = s3)[name = string(\"o1\(sfx)\")];",
-                    "\(t([1, 1, r, d])) \(out) = add(x = o1\(sfx), y = b3)[name = string(\"\(out)\")];",
-                ]
-            }
-            if tile <= 0 || tile >= m {
-                chain("x", m, "", out: "out")
-            } else {
-                var parts: [String] = []
-                var start = 0, i = 0
-                while start < m {
-                    let r = min(tile, m - start)
-                    body.append("tensor<int32, [4]> tb\(i) = const()[name = string(\"tb\(i)\"), val = tensor<int32, [4]>([0, 0, \(start), 0])];")
-                    body.append("tensor<int32, [4]> ts\(i) = const()[name = string(\"ts\(i)\"), val = tensor<int32, [4]>([1, 1, \(r), \(d)])];")
-                    body.append("\(t([1, 1, r, d])) xt\(i) = slice_by_size(begin = tb\(i), size = ts\(i), x = x)[name = string(\"xt\(i)\")];")
-                    chain("xt\(i)", r, "_\(i)", out: "ot\(i)")
-                    parts.append("ot\(i)"); start += r; i += 1
-                }
-                body.append("int32 cax = const()[name = string(\"cax\"), val = int32(2)];")
-                body.append("bool cil = const()[name = string(\"cil\"), val = bool(false)];")
-                body.append("\(t([1, 1, m, d])) out = concat(axis = cax, interleave = cil, values = (\(parts.joined(separator: ", "))))[name = string(\"out\")];")
-            }
-            return program(inputs, body, output: "out")
-        }, inputs: inputs, outputs: [out], in: dir)
     }
 }

@@ -21,6 +21,7 @@ final class ServerController: ObservableObject {
     private var countTask: Task<Void, Never>?
 
     private var process: Process?
+    private var startTask: Task<Void, Never>?
     @Published private(set) var changingStorage = false
     @Published private(set) var storageRevision = 0
 
@@ -218,7 +219,7 @@ final class ServerController: ObservableObject {
     // MARK: Lifecycle
 
     func start(maintenance: Bool = false) {
-        guard process == nil, !changingStorage else { return }
+        guard process == nil, startTask == nil, !changingStorage else { return }
         do {
             try Self.dataStore.checkMedia(Self.protectedFolders)
             try Self.dataStore.prepare()
@@ -240,14 +241,31 @@ final class ServerController: ObservableObject {
             return
         }
         modelCount = -1
+        state = .starting
+        logLines = ServerLogLines()
         // The editor keeps its tabs per address (port): wait a moment for the usual port, e.g. while the server of a
         // just-quit instance is still shutting down, before falling back to another one.
         let preferred = Self.defaults.integer(forKey: "port") == 0 ? 8199 : Self.defaults.integer(forKey: "port")
-        var port = Self.freePort(from: preferred)
-        for _ in 0 ..< 40 where port != preferred {
-            Thread.sleep(forTimeInterval: 0.25)
-            port = Self.freePort(from: preferred)
+        let initialPort = Self.freePort(from: preferred)
+        if initialPort == preferred {
+            launchServer(port: initialPort, exe: exe, res: res, maintenance: maintenance)
+            return
         }
+        startTask = Task { @MainActor in
+            var port = initialPort
+            for _ in 0 ..< 40 where port != preferred {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+                port = Self.freePort(from: preferred)
+            }
+            guard !Task.isCancelled else { return }
+            startTask = nil
+            launchServer(port: port, exe: exe, res: res, maintenance: maintenance)
+        }
+    }
+
+    private func launchServer(port: Int, exe: URL, res: URL, maintenance: Bool) {
+        let fm = FileManager.default
         var args = [
             "--port", "\(port)",
             "--parent", "\(ProcessInfo.processInfo.processIdentifier)",
@@ -302,7 +320,7 @@ final class ServerController: ObservableObject {
         p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak p] h in
             let data = h.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else { h.readabilityHandler = nil; return }
             Task { @MainActor in if self.process === p { self.append(data) } }
         }
         p.terminationHandler = { proc in
@@ -328,10 +346,15 @@ final class ServerController: ObservableObject {
     }
 
     func stop() {
+        startTask?.cancel()
+        startTask = nil
         liveProgress = nil
         try? logHandle?.close()
         logHandle = nil
-        guard let p = process else { return }
+        guard let p = process else {
+            state = .stopped
+            return
+        }
         process = nil
         p.terminate()
         p.waitUntilExit()

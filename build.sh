@@ -1,5 +1,6 @@
 #!/bin/zsh
 # Builds server and app (Release). Needs Xcode + Metal Toolchain. Exits non-zero if the build fails.
+set -e
 cd "$(dirname "$0")"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 LOG=.xcbuild/last-build.log
@@ -9,6 +10,6 @@ mkdir -p .xcbuild
   -derivedDataPath .xcbuild -skipPackagePluginValidation > /dev/null 2>&1
 python3 patches/apply.py
 xcodebuild -scheme ComfyUI-S-Package -configuration Release -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath .xcbuild -skipPackagePluginValidation -skipMacroValidation build "$@" > $LOG 2>&1
-grep -E "error:|BUILD (SUCCEEDED|FAILED)" $LOG | grep -v "/.xcbuild/SourcePackages/" | head -40
+  -derivedDataPath .xcbuild -skipPackagePluginValidation -skipMacroValidation build "$@" > $LOG 2>&1 || true
+grep -E "error:|BUILD (SUCCEEDED|FAILED)" $LOG | grep -v "/.xcbuild/SourcePackages/" | head -40 || true
 grep -q "BUILD SUCCEEDED" $LOG

@@ -46,6 +46,10 @@ let package = Package(
             dependencies: ["ComfyStorage", "ModelConversion"],
             path: "Sources/ComfySwiftApp"
         ),
+        .testTarget(
+            name: "SDXLEngineTests",
+            dependencies: ["SDXLEngine"]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )
