@@ -898,7 +898,7 @@ router.post("/api/jobs/:id/cancel") { _, ctx -> Response in
 
 router.ws("/ws") { _, _ in .upgrade([:]) } onUpgrade: { inbound, outbound, context in
     let clientId = context.request.uri.queryParameters.get("clientId").map { String($0) } ?? UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    let stream = hub.register(clientId)
+    let (stream, token) = hub.register(clientId)
     try await outbound.write(.text(jsonString([
         "type": "status", "data": ["status": ["exec_info": ["queue_remaining": queue.remaining]], "sid": clientId] as JSON,
     ] as JSON)))
@@ -917,12 +917,12 @@ router.ws("/ws") { _, _ in .upgrade([:]) } onUpgrade: { inbound, outbound, conte
                     hub.send("feature_flags", ["supports_preview_metadata": true, "max_upload_size": 104_857_600], to: clientId)
                 }
             }
-            hub.unregister(clientId)
+            hub.unregister(clientId, token: token)
         }
         try await group.next()
         group.cancelAll()
     }
-    hub.unregister(clientId)
+    hub.unregister(clientId, token: token)
 }
 
 // MARK: - Start

@@ -48,7 +48,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SDXLEngineTests",
-            dependencies: ["SDXLEngine"]
+            dependencies: ["SDXLEngine", .product(name: "MLX", package: "mlx-swift")]
+        ),
+        .testTarget(
+            name: "ComfySwiftServerTests",
+            dependencies: ["comfyui-s-server"]
         ),
     ],
     swiftLanguageModes: [.v5]

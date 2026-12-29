@@ -10,20 +10,24 @@ enum WSOut: Sendable {
 
 final class Hub: @unchecked Sendable {
     private let lock = NSLock()
-    private var clients: [String: AsyncStream<WSOut>.Continuation] = [:]
+    private var clients: [String: (token: UUID, continuation: AsyncStream<WSOut>.Continuation)] = [:]
 
-    func register(_ id: String) -> AsyncStream<WSOut> {
+    func register(_ id: String) -> (stream: AsyncStream<WSOut>, token: UUID) {
         let (stream, cont) = AsyncStream<WSOut>.makeStream(bufferingPolicy: .bufferingNewest(500))
+        let token = UUID()
         lock.lock()
-        clients[id]?.finish()
-        clients[id] = cont
+        clients[id]?.continuation.finish()
+        clients[id] = (token, cont)
         lock.unlock()
-        return stream
+        return (stream, token)
     }
 
-    func unregister(_ id: String) {
+    /// A reconnect with the same clientId can register before the old socket closes: only the connection that
+    /// registered last may remove the client and its log subscription.
+    func unregister(_ id: String, token: UUID) {
         lock.lock()
-        clients.removeValue(forKey: id)?.finish()
+        guard clients[id]?.token == token else { lock.unlock(); return }
+        clients.removeValue(forKey: id)?.continuation.finish()
         lock.unlock()
         LogCapture.shared.subscribe(id, false)
     }
@@ -31,9 +35,9 @@ final class Hub: @unchecked Sendable {
     private func deliver(_ msg: WSOut, to: String?) {
         lock.lock()
         if let to {
-            clients[to]?.yield(msg)
+            clients[to]?.continuation.yield(msg)
         } else {
-            for c in clients.values { c.yield(msg) }
+            for c in clients.values { c.continuation.yield(msg) }
         }
         lock.unlock()
     }

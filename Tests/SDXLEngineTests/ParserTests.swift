@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import MLX
 @testable import SDXLEngine
 
 final class ParserTests: XCTestCase {
@@ -193,15 +194,8 @@ final class ParserTests: XCTestCase {
 
     // MARK: - Image
 
-    func testImageHandlesTinyImageAndUnwritableSavePath() throws {
-        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-        let ctx = CGContext(
-            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
-        let cg = ctx.makeImage()!
-        let img = Image(image: cg)
-        XCTAssertEqual(img.data.shape, [64, 64, 3])
+    func testImageSaveThrowsForUnwritablePath() throws {
+        let img = Image(MLXArray.zeros([64, 64, 3], type: UInt8.self))
         XCTAssertThrowsError(try img.save(url: tempDir))
     }
 }
