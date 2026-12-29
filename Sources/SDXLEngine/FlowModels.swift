@@ -639,6 +639,8 @@ public final class StandaloneTextEncoder: FlowTextEncoding, Qwen21ReferenceEncod
     public let family: String
     /// stable identity (loader key) for caching generated text across runs
     public var cacheKey = ""
+    /// Observed memory retained after generation, cleared with the weights.
+    public var generatorBytes = 0
     /// The file the weights come from (for estimating their memory)
     public var weightsURL: URL?
     private let make: () throws -> (String) throws -> MLXArray
@@ -840,6 +842,7 @@ public final class StandaloneTextEncoder: FlowTextEncoding, Qwen21ReferenceEncod
     }
 
     public func releaseTextEncoder() {
+        generatorBytes = 0
         encodeFn = nil
         releaseHook?()
         Memory.clearCache()

@@ -133,6 +133,11 @@ public final class LTX2Model {
         retainedConnector = nil
     }
 
+    public static func workingReserve(pixels: Double) -> Int {
+        let activations = Int(min(256e9, max(0, pixels * 96)))
+        return max(32_000_000_000, 29_000_000_000 + activations)
+    }
+
     /// Budget for the video model, working buffers and macOS first. Long clips
     /// need more space for activations and decoding than a short preview.
     public func prepareReuse(automatic: Bool, available: Int, width: Int, height: Int, frames: Int) throws {
@@ -152,8 +157,7 @@ public final class LTX2Model {
         let ram = Int(ProcessInfo.processInfo.physicalMemory)
         let budget = min(available, ram * 3 / 5)
         let pixels = Double(width) * Double(height) * Double(frames)
-        let activationReserve = Int(min(256e9, max(0, pixels * 96)))
-        let reserve = max(32 * gb, 29 * gb + activationReserve)
+        let reserve = Self.workingReserve(pixels: pixels)
         automaticReuse = automatic && ram >= 64 << 30 && budget >= reserve
         connectorBudget = automaticReuse ? budget - reserve : 0
         if let connector = retainedConnector, (connector.denseBytes ?? Int.max) > connectorBudget {

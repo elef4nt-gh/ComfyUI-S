@@ -2,7 +2,7 @@
 
 Run the ComfyUI editor on an Apple Silicon Mac with a local Swift and MLX engine. The app uses the GPU and requires no Python installation.
 
-**0.5.62 · Release candidate 7** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
+**0.5.66 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
 
 ## Installing the beta
 
@@ -340,6 +340,25 @@ For captions, select a model marked **Vision**, connect **Load Image** to the
 generator and leave **use_default_template** on. Connect **generated_text** to
 **Show Any** to read the result. For a text-only task, leave the image disconnected.
 The existing CLIP loaders still handle diffusion conditioning.
+
+For repeated captions or prompts, open **Advanced** in either generator and turn on
+**keep_model_loaded**. The workflow saves this setting. ComfyUI-S can then reuse
+one language model across image renders, even in **Low Memory** mode. The image
+model can also stay loaded when there is room. Switching generators to a different
+model, freeing models manually or running low on memory releases the retained weights.
+On macOS 15 or later, ComfyUI-S also asks Metal to keep the weights resident
+when the memory budget allows. This leaves less RAM for other work.
+The switch defaults to off, including in older workflows. It does not change the
+generated text or force a reload when a cached result is available.
+
+For Qwen 4 checkpoints with MTP weights, **mtp** controls how many tokens the
+draft head proposes. **auto** uses one proposal per round. **off** runs the main
+model alone. **2** through **5** try longer drafts, which can cost more time
+when the model rejects them. Older tree presets fall back to **auto**.
+MTP also works when image and text tokens cross 2,048. The log reports vision
+time and input token counts. Time to first token includes model loading and
+image processing. Decoding speed counts tokens after the first. The acceptance
+rate counts only proposals the main model checked. Wording can vary with MTP.
 
 The loader searches `models/LLM`, `models/text_encoders`, `models/clip` and
 `models/SDMLX/text_encoders` in configured model folders, including subfolders.

@@ -185,7 +185,7 @@ final class Qwen4LM: Qwen35LM {
         let normed = streamNorm(gated, p + "norm_conv.weight")
         let reach = (pleKernel - 1) * ngramSize, channels = streams * hidden
         let padded = concatenated([pleConv ?? MLXArray.zeros([1, reach, channels], dtype: x.dtype), normed], axis: 1)
-        if verifying { prefixPLE = padded[0..., 1 ..< (1 + reach), 0...] }
+        if verifying { prefixPLE = padded }
         pleConv = padded[0..., (padded.dim(1) - reach)...]
         let kernel = w[p + "conv1d.weight"]!.reshaped(channels, pleKernel).asType(.float32)
         var conv = MLXArray.zeros([1, t, channels], dtype: .float32)
@@ -252,7 +252,7 @@ final class Qwen4LM: Qwen35LM {
     }
 }
 
-// MARK: - Qwen 4 single-token prediction
+// MARK: - Qwen 4 multi-token prediction
 
 extension Qwen4LM {
     /// Enable only the shared-embedding, one-layer hybrid draft head. A missing or
@@ -306,7 +306,7 @@ extension Qwen4LM {
 
     /// The head consumes the previous target streams and the next confirmed
     /// input. Its own greedy prediction never advances the target sampler's RNG.
-    private func propose(_ tokens: [Int32], hiddenStates: MLXArray, cache: inout LayerState) -> Int32 {
+    private func propose(_ tokens: [Int32], hiddenStates: MLXArray, cache: inout LayerState) -> (Int32, MLXArray) {
         let t = tokens.count, p = "mtp.layers.0."
         let te = linear(norm(embed(tokens).asType(.float32), "mtp.pre_fc_norm_embedding.weight"), "mtp.fc_embedding")
         let h = norm(hiddenStates, "mtp.pre_fc_norm_hidden.weight").reshaped(1, t * streams, hidden)
@@ -319,23 +319,31 @@ extension Qwen4LM {
         let m = mix(x, p + "mlp_hyper_connection.")
         x = write(x, mixtureOfExperts(m.0, p + "mlp."), m.inject!)
         let logits = linear(mix(x[0..., (t - 1)...], "mtp.hyper_connection_mixer.").0, "lm_head")
-        return argMax(logits.reshaped(-1), axis: -1).item(Int32.self)
+        return (argMax(logits.reshaped(-1), axis: -1).item(Int32.self), x[0..., (t - 1)...])
     }
 
     func generateWithMTP(_ input: MLXArray, ids: [Int32], positions: [[Float]], start: Float,
                          states: inout [LayerState], sampling: TextSampling, maxTokens: Int,
                          progress: (Int, Int) -> Bool) throws -> String? {
-        // Sparse attention also needs index-key history. Use the regular path
-        // whenever even the last pair could exceed the dense attention budget.
-        guard hasMTP, maxTokens > 1, maxTokens <= topBlocks * ratio - ids.count else { return nil }
+        guard hasMTP, sampling.mtpDepth > 0, maxTokens > 1 else {
+            sampling.onMTP?(0, 0, 0)
+            return nil
+        }
+        let depth = min(sampling.mtpDepth, 5)
+        // Keep index keys from the first input whenever the actual sequence
+        // could cross the sparse-attention boundary during generation.
+        let denseOnly = maxTokens <= topBlocks * ratio - ids.count
         var accepted = 0, checks = 0
         defer {
             prefixPLE = nil
+            indexKeys.removeAll()
+            blockTables = nil
+            sampling.onMTP?(depth, accepted, checks)
             if ProcessInfo.processInfo.environment["QWEN35_TIMING"] != nil {
                 FileHandle.standardError.write(Data("Qwen 4 MTP: accepted \(accepted)/\(checks) proposals\n".utf8))
             }
         }
-        var previous = forwardStreams(input, positions: positions, states: &states, tokens: ids, denseOnly: true)
+        var previous = forwardStreams(input, positions: positions, states: &states, tokens: ids, denseOnly: denseOnly)
         let initial = lastLogits(previous, states: states, lazy: false)
         MLXRandom.seed(sampling.seed)
         var output = [Int32]()
@@ -360,40 +368,62 @@ extension Qwen4LM {
         guard var current = try emit(initial) else { return tokenizer.decode(output) }
         var next = Array(ids.dropFirst()) + [current]
         var pos = start, cache = LayerState()
-        while output.count < maxTokens {
-            let proposal = propose(next, hiddenStates: previous, cache: &cache)
-            let pair = [current, proposal], pp = [pos, pos + 1]
+        generation: while output.count < maxTokens {
+            let count = min(depth, maxTokens - output.count)
+            var inputs = [current]
+            var draft = propose(next, hiddenStates: previous, cache: &cache)
+            inputs.append(draft.0)
+            for _ in 1 ..< count {
+                draft = propose([draft.0], hiddenStates: draft.1, cache: &cache)
+                inputs.append(draft.0)
+            }
+            // Only the first draft call consumed confirmed target streams.
+            // Replace speculative draft states with real ones next iteration.
+            cache.length -= count - 1
+            let pp = inputs.indices.map { pos + Float($0) }
             let oldContext = context
-            let h = forwardStreams(embed(pair), positions: [pp, pp, pp], states: &states, tokens: pair,
-                                   denseOnly: true, verifying: true)
-            let scores = linear(mix(h, "hyper_connection_mixer.").0, "lm_head").reshaped(2, -1).asType(.float32)
-            guard let checked = try emit(scores[0]) else { break }
-            checks += 1
-            if checked == proposal {
-                accepted += 1
-                guard let bonus = try emit(scores[1]) else { break }
-                current = bonus
-                next = [checked, bonus]
-                previous = h
-                pos += 2
-            } else {
-                // Keep the first input only. KV slots beyond length are overwritten
-                // next time. The draft cache has only seen committed tokens.
-                for j in states.indices {
-                    if states[j].length > 0 { states[j].length -= 1 }
-                    if let rec = states[j].prefixRec {
-                        states[j].rec = rec
-                        states[j].conv = states[j].prefixConv
+            let h = forwardStreams(embed(inputs), positions: [pp, pp, pp], states: &states,
+                                   tokens: inputs, denseOnly: denseOnly, verifying: true)
+            let scores = linear(mix(h, "hyper_connection_mixer.").0, "lm_head").reshaped(inputs.count, -1).asType(.float32)
+            var used = 0
+            for i in inputs.indices {
+                guard let token = try emit(scores[i]) else { break generation }
+                used += 1
+                if i < count {
+                    checks += 1
+                    if token == inputs[i + 1] {
+                        accepted += 1
+                        continue
                     }
                 }
-                for j in positionHistory.indices { positionHistory[j].removeLast() }
-                context = Array((oldContext + [Int64(current)]).suffix(ngramSize - 1))
-                pleConv = prefixPLE
-                current = checked
-                next = [checked]
-                previous = h[0..., 0 ..< 1, 0...]
-                pos += 1
+                current = token
+                break
             }
+            let discarded = inputs.count - used
+            if discarded > 0 {
+                // All model histories must end at the same confirmed prefix.
+                // KV storage is preallocated; the sparse index is append-only.
+                for j in states.indices {
+                    if states[j].length > 0 { states[j].length -= discarded }
+                    if let tape = states[j].prefixRec, let conv = states[j].prefixConv {
+                        states[j].rec = tape[(used - 1) ..< used]
+                        states[j].conv = conv[0..., used ..< (used + convKernel - 1), 0...]
+                    }
+                }
+                for j in positionHistory.indices { positionHistory[j].removeLast(discarded) }
+                if !denseOnly {
+                    let end = positionHistory[0].count
+                    for key in Array(indexKeys.keys) {
+                        indexKeys[key] = indexKeys[key]![0..., ..<end, 0...]
+                    }
+                }
+                context = Array((oldContext + inputs.prefix(used).map(Int64.init)).suffix(ngramSize - 1))
+                let reach = (pleKernel - 1) * ngramSize
+                pleConv = prefixPLE![0..., used ..< (used + reach), 0...]
+            }
+            next = Array(inputs[1 ..< used]) + [current]
+            previous = h[0..., ..<used, 0...]
+            pos += Float(used)
         }
         return tokenizer.decode(output)
     }

@@ -6,6 +6,10 @@ import Foundation
 import MLX
 
 public struct TextSampling {
+    /// Qwen 4 proposals per verification. Zero disables drafting. One is the automatic default.
+    public var mtpDepth = 1
+    public var onVision: ((Double, Int, Int) -> Void)?
+    public var onMTP: ((_ depth: Int, _ accepted: Int, _ checked: Int) -> Void)?
     public var doSample = true
     public var temperature: Float = 0.7
     public var topK = 64

@@ -21,7 +21,14 @@ def menu(get):
     info = get("object_info/" + LOADER)[LOADER]
     assert info["output"] == ["CLIP"] and list(info["input"]["required"]) == ["model_name"]
     for name in (GEN, "TextGenerateV2"):
-        assert get("object_info/" + name)[name]["input"]["required"]["clip"][0] == "CLIP"
+        generator = get("object_info/" + name)[name]
+        assert generator["input"]["required"]["clip"][0] == "CLIP"
+        choice, meta = generator["input"]["optional"]["mtp"]
+        assert meta["default"] == "auto"
+        assert (meta["options"] if choice == "COMBO" else choice) == ["auto", "off", "2", "3", "4", "5"]
+        kind, options = generator["input"]["optional"]["keep_model_loaded"]
+        assert kind == "BOOLEAN" and options["default"] is False and options["advanced"] is True
+        assert generator["input_order"]["optional"][-2:] == ["system_prompt", "keep_model_loaded"]
     return info["input"]["required"]["model_name"][0]
 
 

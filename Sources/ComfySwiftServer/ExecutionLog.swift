@@ -64,7 +64,7 @@ func logNodeSettings(_ cls: String, id: String, inputs: [String: Any]) {
         details += ["Krea 2 " + plan.mode.rawValue, "euler", "\(count) steps"]
     } else {
         for key in ["sampler_name", "scheduler", "sampling_mode"] {
-            if let s = selection[key] ?? stringInput(inputs, key) { details.append(clean(s)) }
+            if let s = selection[key] ?? stringInput(inputs, key) { details.append(key == "sampling_mode" ? "sampling " + clean(s) : clean(s)) }
         }
         // LTX resolves its own stage counts after reading the optional sigma inputs.
         if cls != "SDMLXLTX2Sampler", let n = asInt(inputs["steps"]) { details.append("\(n) steps") }

@@ -1,10 +1,28 @@
-# ComfyUI-S 0.5.62 · Release candidate 7
+# ComfyUI-S 0.5.66 · Beta
 
 29 December 2026 · Apple Silicon · macOS 14 or later
 
 Use the [installation guide](GUIDE.md#installing-the-beta) to verify the disk image and install the app. Quit the previous version before replacing it. Keep a backup of your workflows. The app uses an ad hoc signature and has no automatic update feed in this build.
 
-## Changes since the sixth candidate
+## Changes in 0.5.66
+
+- SDMLX Mask Crop now passes the original image through when the mask is empty or disconnected, in both **bounding box** and **mask only** modes. It returns an empty mask at full image size and the full image bounds starting at (0, 0).
+
+## Changes in 0.5.65
+
+- Qwen 4 can use multi-token prediction (MTP) with large images and long prompts. The output limit no longer disables it.
+- Generate Prompt and Generate Text both apply the MTP setting. The log shows vision time, time to first token, decoding speed and the share of checked proposals accepted by Qwen 4.
+
+## Changes in 0.5.64
+
+- With **keep_model_loaded** enabled, the server can request Metal residency for the prompt model on macOS 15 or later to reduce memory compression between runs. The request is limited by the memory budget and ends when the model is released.
+
+## Changes in 0.5.63
+
+- SDMLX Generate Prompt and Generate Text have an optional **keep_model_loaded** switch under **Advanced**. It keeps one language model available across image renders while memory permits. The switch is off by default.
+- The server log shows when a prompt generator is retained, reused or unloaded.
+
+## Changes in 0.5.62
 
 - The app uses the English SDXL starter workflow for the default workflow request.
 - Model discovery checks the ComfyUI Desktop configuration and the standard ComfyUI and ComfyUI-Shared folders. Additional model folders can be selected in Settings.

@@ -1,10 +1,10 @@
 # Built-in nodes
 
-[ComfyUI-S](README.md) · 0.5.62 RC7 · [SDMLX](#sdmlx) · [ComfyUI](#comfyui) · [Compatibility](#compatibility)
+[ComfyUI-S](README.md) · 0.5.66 Beta · [SDMLX](#sdmlx) · [ComfyUI](#comfyui) · [Compatibility](#compatibility)
 
 **Checking a workflow?** Press **⌘F** and paste the type of a missing node. In a saved workflow JSON, look for `type`. In an API prompt, look for `class_type`. You can also search by the name shown in the editor.
 
-This list contains the 237 entries reported by the RC7 server at `/object_info`. It includes aliases and older entries kept for existing workflows. Editor-only tools such as the Mask Editor are outside this count.
+This list contains the 237 entries reported by the 0.5.66 server at `/object_info`. It includes aliases and older entries kept for existing workflows. Editor-only tools such as the Mask Editor are outside this count.
 
 Matching a name is a first check. Available settings, supported models and behavior can differ. See [supported features](GUIDE.md#supported-features) for model coverage.
 

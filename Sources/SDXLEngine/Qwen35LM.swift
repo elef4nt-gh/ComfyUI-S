@@ -139,7 +139,7 @@ public class Qwen35LM {
     }
 
     struct LayerState {
-        // Only used while Qwen 4 verifies a pair. The second input may be discarded.
+        // Per-position checkpoints for rolling back unconfirmed Qwen 4 proposals.
         var prefixConv: MLXArray?, prefixRec: MLXArray?
         var conv: MLXArray?  // last kernel-1 conv inputs [1, k-1, C]
         var rec: MLXArray?  // [1, Hv, Dv, Dk] FP32
@@ -216,7 +216,7 @@ public class Qwen35LM {
         let bGate = linear(x, p + "in_proj_b"), aGate = linear(x, p + "in_proj_a")
         let history = state.conv ?? MLXArray.zeros([1, convKernel - 1, convDim], dtype: x.dtype)
         let padded = concatenated([history, mixed], axis: 1)
-        if checkpointFirst { state.prefixConv = padded[0..., 1 ..< convKernel, 0...] }
+        if checkpointFirst { state.prefixConv = padded }
         state.conv = padded[0..., (padded.dim(1) - (convKernel - 1))...]
         // depthwise causal conv, weight [C, k, 1] (MLX layout)
         let kw = w[p + "conv1d.weight"]!.reshaped(convDim, convKernel)
@@ -243,7 +243,7 @@ public class Qwen35LM {
             outputShapes: [[1, t, lHeadsV, lHeadV], checkpointFirst ? [t, lHeadsV, lHeadV, lHeadK] : rec.shape],
             outputDTypes: [q.dtype, .float32])
         if checkpointFirst {
-            state.prefixRec = outs[1][0 ..< 1]
+            state.prefixRec = outs[1]
             state.rec = outs[1][(t - 1)...]
         } else {
             state.rec = outs[1]
@@ -424,10 +424,13 @@ public class Qwen35LM {
         let raw = tokenizer.encode(text)
         // image placeholders -> one token per merged patch, vision features spliced into the embeddings
         var visual: [(MLXArray, (Int, Int))] = []
+        let visionStart = ProcessInfo.processInfo.systemUptime
         if raw.contains(imageToken) {
             let tower = try visionTower()
             visual = images.map { let r = tower.encode($0); return (r.0, r.2) }
         }
+        if sampling.onVision != nil && !visual.isEmpty { eval(visual.map { $0.0 }) }
+        let visionSeconds = visual.isEmpty ? 0 : ProcessInfo.processInfo.systemUptime - visionStart
         var ids: [Int32] = [], spans: [(start: Int, count: Int, gh: Int, gw: Int)] = []
         for tok in raw {
             if tok == imageToken, spans.count < visual.count {
@@ -438,6 +441,7 @@ public class Qwen35LM {
         }
         if spans.count != images.count { throw SDXLError.unsupported("Image placeholders in the prompt do not match the images.") }
         let l = ids.count
+        sampling.onVision?(visionSeconds, spans.reduce(0) { $0 + $1.count }, l)
         var x = embed(ids)
         if !spans.isEmpty {
             var parts: [MLXArray] = [], cursor = 0

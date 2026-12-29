@@ -593,7 +593,7 @@ func textGenerate(_ inputs: [String: Any], _ ctx: NodeContext) throws -> NodeRes
         if case .flowClip(let te)? = inputs["clip"] as? Value { return te as? StandaloneTextEncoder }
         return nil
     }()
-    guard let gen = encoder?.generator else {
+    guard let encoder, let gen = encoder.generator else {
         let what: String
         switch inputs["clip"] as? Value {
         case nil: what = "Connect the clip input."
@@ -613,7 +613,7 @@ func textGenerate(_ inputs: [String: Any], _ ctx: NodeContext) throws -> NodeRes
         guard case .images(let imgs)? = inputs[key] as? Value else { continue }
         for b in 0 ..< imgs.count { images.append(imgs.pixels[b].asType(.float32) / 255) }
     }
-    if encoder?.family == "gemma3" {
+    if encoder.family == "gemma3" {
         // Comfy Gemma3 tokenizer: area resize to about 896² pixels, keeping the aspect ratio
         images = images.map { img in
             let h = img.dim(0), w = img.dim(1), s = (Double(896 * 896) / Double(w * h)).squareRoot()
@@ -638,22 +638,61 @@ func textGenerate(_ inputs: [String: Any], _ ctx: NodeContext) throws -> NodeRes
     // same model, text, images and settings (incl. seed) give the same text: reuse it instead of generating again
     var hasher = Hasher()
     for key in imageKeys { if case .images(let imgs)? = inputs[key] as? Value { hasher.combine(imgs.pixels.shape); hasher.combine(imgs.pixels.asArray(UInt8.self)) } }
-    let cacheKey = [encoder?.cacheKey ?? "", stringInput(inputs, "prompt") ?? "", template ? (stringInput(inputs, "system_prompt") ?? "") : "",
+    // Older workflows serialized the combo as a Boolean. A missing value
+    // and legacy tree presets retain the previous automatic behavior.
+    let mode = stringInput(inputs, "mtp") ?? asInt(inputs["mtp"]).map(String.init)
+    switch mode {
+    case "off", "false", "0": s.mtpDepth = 0
+    case "2", "3", "4", "5": s.mtpDepth = Int(mode!)!
+    case nil: s.mtpDepth = asBool(inputs["mtp"]) == false ? 0 : 1
+    default: s.mtpDepth = 1
+    }
+    var vision: (seconds: Double, tokens: Int, total: Int)?
+    var mtp: (depth: Int, accepted: Int, checked: Int)?
+    s.onVision = { vision = ($0, $1, $2) }
+    s.onMTP = { mtp = ($0, $1, $2) }
+    let keep = asBool(inputs["keep_model_loaded"]) ?? false
+    ctx.env.selectGenerator(encoder, keep: keep)
+    let cacheKey = [encoder.cacheKey, stringInput(inputs, "prompt") ?? "", template ? (stringInput(inputs, "system_prompt") ?? "") : "",
                     "\(thinking)", "\(template)", "\(maxTokens)", "\(s.doSample)", "\(s.temperature)", "\(s.topK)", "\(s.topP)", "\(s.minP)",
-                    "\(s.repetitionPenalty)", "\(s.presencePenalty)", "\(s.seed)", "\(hasher.finalize())"].joined(separator: "\u{1F}")
-    if !(encoder?.cacheKey ?? "").isEmpty, let hit = generatedTextCache.first(where: { $0.key == cacheKey }) {
+                    "\(s.repetitionPenalty)", "\(s.presencePenalty)", "\(s.seed)", "\(s.mtpDepth)", "\(hasher.finalize())"].joined(separator: "\u{1F}")
+    if !encoder.cacheKey.isEmpty, let hit = generatedTextCache.first(where: { $0.key == cacheKey }) {
         log("  Prompt enhancement unchanged. Reusing the previous result.")
         return hit.result
     }
-    if encoder?.isPromptGenerator == true { ctx.env.unloadImageModels() }
-    let t0 = Date()
+    ctx.env.prepareGenerator(encoder)
+    let before = Memory.activeMemory
+    let t0 = ProcessInfo.processInfo.systemUptime
+    var first: Double?, last: Double?
     var count = 0
     let raw = try gen(stringInput(inputs, "prompt") ?? "", template ? (stringInput(inputs, "system_prompt") ?? "") : "", thinking,
                       maxTokens, s, template, images) { i, total in
+        let now = ProcessInfo.processInfo.systemUptime
+        if first == nil { first = now }
+        last = now
         count = i
         return ctx.progress(i, total)
     }
-    log(String(format: "  Prompt enhancement: %d Tokens in %.1f s", count, Date().timeIntervalSince(t0)))
+    let elapsed = ProcessInfo.processInfo.systemUptime - t0
+    // MLX counts live weights separately from the reusable buffer cache.
+    encoder.generatorBytes = max(encoder.generatorBytes, Memory.activeMemory - before, 1)
+    ctx.env.selectGenerator(encoder, keep: keep)
+    if let vision {
+        log(String(format: "  Vision %.3f s · %d image tokens · %d input tokens", vision.seconds, vision.tokens, vision.total))
+    }
+    if let first, let last {
+        let rate = count > 1 && last > first ? String(format: "%.2f tokens/s", Double(count - 1) / (last - first)) : "n/a"
+        log(String(format: "  First token %.3f s · decode %.3f s · %@", first - t0, last - first, rate))
+    }
+    if let mtp {
+        if mtp.depth == 0 {
+            log(s.mtpDepth == 0 ? "  Qwen 4 MTP · off" : "  Qwen 4 MTP · inactive (unavailable or single token)")
+        } else {
+            let rate = mtp.checked > 0 ? String(format: "%.1f%%", 100 * Double(mtp.accepted) / Double(mtp.checked)) : "n/a"
+            log("  Qwen 4 MTP · depth \(mtp.depth) · accepted \(mtp.accepted)/\(mtp.checked) (\(rate))")
+        }
+    }
+    log(String(format: "  Prompt enhancement: %d Tokens in %.1f s", count, elapsed))
     // </think> ends reasoning; text before it is the thinking output
     var text = raw, reasoning = ""
     if let r = raw.range(of: "</think>") {

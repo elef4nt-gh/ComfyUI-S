@@ -304,6 +304,21 @@ final class PromptQueue: @unchecked Sendable {
             }
             return seen
         }
+        // A whole cached output can bypass the generator node. Honor an
+        // explicit opt-out even then. Linked switches are resolved at execution.
+        if env.hasKeptGenerator {
+            let active = item.outputs.reduce(into: Set<String>()) { $0.formUnion(upstream($1)) }
+            let generators = active.compactMap { id -> JSON? in
+                guard let node = item.prompt[id] as? JSON, let cls = node["class_type"] as? String,
+                      cls == "SDMLXTextGenerateQwen21" || cls == "TextGenerateV2" else { return nil }
+                return node["inputs"] as? JSON
+            }
+            if !generators.isEmpty, generators.allSatisfy({
+                linkSource($0["keep_model_loaded"] ?? false) == nil && asBool($0["keep_model_loaded"]) != true
+            }) {
+                env.dropKeptGenerator("keep_model_loaded off")
+            }
+        }
         // what this run takes from the cache, for the editor's display
         var planned: Set<String> = [], reused: [String] = []
         func plan(_ id: String) {
@@ -417,6 +432,14 @@ final class PromptQueue: @unchecked Sendable {
             peakMonitor.beginNode()
             try RunCancellation.check()
             let r = try withError { try def.run(resolved, ctx) }
+            // Drop optional weights at a node boundary, even during a long
+            // queue. The pressure callback itself must never touch MLX.
+            if env.hasKeptGenerator {
+                lock.lock()
+                let underPressure = pressureLevel > 0
+                lock.unlock()
+                if underPressure { env.dropKeptGenerator("memory pressure") }
+            }
             try RunCancellation.check()
             let duration = Date().timeIntervalSince(tn)
             let peak = peakMonitor.finishNode()

@@ -98,7 +98,8 @@ extension Environment {
         let box = pkg.hasPrefix("container:") ? try container(String(pkg.dropFirst(10))) : nil
         guard let url = box?.part("model") ?? (pkg.hasPrefix("diffusion_models/") ? modelURL(diffusionModelsDir, String(pkg.dropFirst(17))) : ltxPackageURL(pkg)) else { throw NodeError("LTX package not found: \(pkg)") }
         let gemma = gemma3Package()?.url ?? sdmlxModels
-        freeModels()
+        clearModelCaches()
+        reserveImageMemory(32_000_000_000)
         Memory.clearCache()
         let m = try LTX2Model(package: url, gemmaDir: gemma)
         var upscalers = ltxLatentUpscalers()
@@ -250,8 +251,12 @@ func ltxNodes(env: Environment) -> [NodeDef] {
                 return total + ((attrs?[.size] as? NSNumber)?.intValue ?? 0)
             }
             _ = try model.withGemma(gemma)
+            if ctx.env.hasKeptGenerator {
+                let pixels = Double(plan.width) * Double(plan.height) * Double(plan.frames)
+                ctx.env.reserveImageMemory(LTX2Model.workingReserve(pixels: pixels) + adapterBytes)
+            }
             try model.prepareReuse(automatic: !ctx.env.economicalMemory && currentPolicy.keepsTextEncoderIfItFits,
-                                   available: physFootprint() + systemAvailableMemory() - adapterBytes,
+                                   available: ctx.env.imageMemoryBudget - adapterBytes,
                                    width: plan.width, height: plan.height, frames: plan.frames)
             let mode = stringInput(inputs, "sampling_mode") ?? "distilled"
             let seed = asUInt64(inputs["seed"]) ?? 42

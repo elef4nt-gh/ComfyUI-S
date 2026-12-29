@@ -1513,7 +1513,7 @@ func flowSample(_ ref: FlowRef, _ inputs: [String: Any], _ ctx: NodeContext, ups
         }
         guard o.cfg == 1 else { throw NodeError("Use CFG 1 for FLUX 3 Klein Distilled.") }
     }
-    ctx.env.releaseTextEncodersForSampling(model)
+    ctx.env.releaseTextEncodersForSampling(model, pixels: Double(width) * Double(height) * Double(batch))
     // SDMLX Krea 2 reference patches
     if let krea = model as? Krea2Model {
         krea.referencePlan = try ref.krea2Plan?.references(conditionRefs: posRefs.isEmpty ? negRefs : posRefs, width: width, height: height)

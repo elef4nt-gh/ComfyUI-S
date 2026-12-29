@@ -40,3 +40,43 @@ print(expected)
 print(try generate(32, sampling: false))
 let image = try SDXLImages.load(url: URL(fileURLWithPath: "Resources/sdmlx-templates/input/cup.png")).images.pixels[0]
 print(try generate(48, images: [image.asType(.float32) / 255]))
+
+// Begin just below the dense attention budget and cross it during decoding.
+// Rejection must restore both the sparse index and the recurrent layers.
+let suffix = "\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n<think></think>"
+let start = "<|im_start|>user\n"
+var padding = 2000
+func boundaryInput() -> String { start + String(repeating: " blue", count: padding) + suffix }
+padding += 2032 - model.tokenizer.encode(boundaryInput()).count
+let input = boundaryInput()
+let length = model.tokenizer.encode(input).count
+precondition((2028 ... 2036).contains(length))
+let enabled = ProcessInfo.processInfo.environment["COMFYSWIFT_QWEN4_MTP"] != "0"
+func crossing(depth: Int) throws -> String {
+    var settings = TextSampling()
+    settings.doSample = false
+    settings.mtpDepth = depth
+    var report: (Int, Int, Int)?
+    settings.onMTP = { report = ($0, $1, $2) }
+    var emitted = 0
+    let answer = try model.generate(prompt: input, systemPrompt: "", thinking: false, maxTokens: 64,
+                                    sampling: settings, useTemplate: false) { count, _ in
+        emitted = count
+        return true
+    }
+    precondition(length + emitted > 2056)
+    precondition(report?.0 == (enabled ? depth : 0))
+    if enabled && depth > 0 {
+        precondition(report!.2 > 0 && report!.1 <= report!.2)
+    }
+    return answer
+}
+let baseline = try crossing(depth: 0)
+let accelerated = try crossing(depth: 1)
+precondition(baseline == accelerated, "Boundary output mismatch")
+if enabled {
+    for depth in 2 ... 5 {
+        let first = try crossing(depth: depth)
+        precondition(!first.isEmpty)
+    }
+}

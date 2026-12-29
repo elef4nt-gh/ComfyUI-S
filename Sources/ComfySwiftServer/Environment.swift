@@ -24,23 +24,34 @@ final class Environment: @unchecked Sendable {
     private var loaded: (name: String, model: SDXLModel)?
     private var loadedFlow: (name: String, model: FlowImageModel)?
     private var loadedText: (name: String, encoder: StandaloneTextEncoder)?
+    // A generator can coexist with the separate CLIP used for image conditioning.
+    // Only the execution thread touches either slot. No model is loaded just to fill it.
+    private var keptGenerator: StandaloneTextEncoder?
+    private var generatorTicket: WiredMemoryTicket?
+    var hasKeptGenerator: Bool { keptGenerator != nil }
     var loadedLTX: (String, LTX2Model)?
     var controlNets: [SDXLControlNet] = []  // the last two used
     var clipVisions: [CLIPVision] = []
     var modelPatches: [FlowControlNet] = []  // Fun ControlNets, the last two used
     /// unloads every model (ComfyUI's /free)
     func freeModels() {
+        dropKeptGenerator("manual unload")
+        clearModelCaches()
+        log("  Models unloaded and memory released")
+    }
+
+    func clearModelCaches() {
         loaded = nil; loadedFlow = nil; loadedLTX = nil; loadedText = nil; AneLinearCache.clear()
         controlNets = []; clipVisions = []; modelPatches = []; IPAdapter.clearCache()
         resultCache.removeAll()
         generatedTextCache.removeAll()
         Memory.clearCache()
-        log("  Models unloaded and memory released")
     }
     /// macOS reports memory pressure while the queue is idle: give memory back to other apps.
     /// warning: text encoders, prompt generator and the MLX buffer cache (all reload by themselves when needed);
     /// critical: every model as well. Generated prompts and encoded texts stay cached.
     func relieveMemoryPressure(critical: Bool) {
+        dropKeptGenerator("memory pressure")
         loadedLTX?.1.releaseWeights()
         if critical {
             controlNets = []; clipVisions = []; modelPatches = []; IPAdapter.clearCache()
@@ -125,6 +136,122 @@ final class Environment: @unchecked Sendable {
         log("  Unloaded prompt generator (\(t.encoder.family))")
     }
 
+    // MLX coordinates a process-wide Metal residency budget. Request it while
+    // the generator is the only large allocation, before loading image weights.
+    // Avoid pinning unrelated models or the reusable MLX buffer cache.
+    private func beginGeneratorResidency(bytes: Int) {
+        guard #available(macOS 15, *), !PromptQueue.cpuOnly, generatorTicket == nil,
+              bytes > 0, let recommended = GPU.maxRecommendedWorkingSetBytes() else { return }
+        Memory.clearCache()
+        let live = Memory.activeMemory
+        let ram = Int(ProcessInfo.processInfo.physicalMemory)
+        let requested = live + (64 << 20)  // Metal allocation rounding and the MLX heap
+        guard live <= bytes + (512 << 20), requested <= min(ram * 2 / 5, recommended / 2),
+              systemAvailableMemory() >= 4_000_000_000 else {
+            log("  Prompt generator retained without Metal residency (memory budget)")
+            return
+        }
+        let ticket = WiredMemoryTicket(size: requested, policy: WiredMaxPolicy())
+        generatorTicket = ticket
+        changeGeneratorResidency(ticket, start: true)
+    }
+
+    private func endGeneratorResidency() {
+        guard let ticket = generatorTicket else { return }
+        generatorTicket = nil
+        changeGeneratorResidency(ticket, start: false)
+    }
+
+    // Only the dedicated prompt worker waits here. Finish the change before
+    // another model can allocate buffers or reuse the generator's memory.
+    private func changeGeneratorResidency(_ ticket: WiredMemoryTicket, start: Bool) {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            defer { done.signal() }
+            let limit = start ? await ticket.start() : await ticket.end()
+            log("  Metal residency budget · \(gbString(limit))")
+        }
+        done.wait()
+    }
+
+    func dropKeptGenerator(_ reason: String) {
+        guard let encoder = keptGenerator else { return }
+        endGeneratorResidency()
+        keptGenerator = nil
+        encoder.releaseTextEncoder()
+        log("  Unloaded prompt generator (\(encoder.family)) · \(reason)")
+    }
+
+    // The generator is optional. Do not count its resident weights as memory
+    // available to the image model. Leave at least a quarter of RAM for macOS
+    // and other apps when a second model is retained.
+    var imageMemoryBudget: Int {
+        let available = physFootprint() + systemAvailableMemory()
+        guard let keptGenerator else { return available }
+        return max(0, min(available, Int(ProcessInfo.processInfo.physicalMemory) * 3 / 4) - keptGenerator.generatorBytes)
+    }
+
+    func reserveImageMemory(_ required: Int) {
+        guard hasKeptGenerator else { return }
+        let budget = imageMemoryBudget
+        let available = systemAvailableMemory()
+        if budget < required || available < 4_000_000_000 {
+            dropKeptGenerator("image memory budget \(gbString(budget)), required \(gbString(required)), free \(gbString(available))")
+        }
+    }
+
+    private func reserveFlowMemory(_ model: FlowImageModel, working: Int = 4_000_000_000) {
+        guard hasKeptGenerator else { return }
+        // The text encoder can be released before sampling. The transformer
+        // and working buffers must still fit, even in Low Memory mode.
+        let weights = max(loadedSize(model.transformerURL), model.textEncoderURL.map(loadedSize) ?? 0)
+        reserveImageMemory(weights + working)
+    }
+
+    private func cachedEncoder(_ key: String) -> StandaloneTextEncoder? {
+        if let keptGenerator, keptGenerator.cacheKey == key { return keptGenerator }
+        if let t = loadedText, t.name == key { return t.encoder }
+        return nil
+    }
+
+    // Apply the switch before looking up generated text, including a change
+    // of just the switch that should not cause another inference.
+    func selectGenerator(_ encoder: StandaloneTextEncoder, keep: Bool) {
+        if keptGenerator !== encoder { dropKeptGenerator("generator changed") }
+        if !keep, keptGenerator === encoder {
+            endGeneratorResidency()
+            keptGenerator = nil
+            loadedText = (encoder.cacheKey, encoder)
+        }
+        if keep, encoder.generatorBytes > 0, keptGenerator == nil {
+            if loadedText?.encoder === encoder { loadedText = nil }
+            keptGenerator = encoder
+            beginGeneratorResidency(bytes: encoder.generatorBytes)
+            log("  Keeping prompt generator (\(encoder.family)) · \(gbString(encoder.generatorBytes))")
+        }
+    }
+
+    // A changed prompt needs conditioning again, even if the previous sampler
+    // released the text encoder. Budget the overlap before starting generation.
+    private func combinedImageBytes(_ model: FlowImageModel) -> Int {
+        let separate = loadedText.flatMap { $0.encoder.family == model.family ? $0.encoder.weightsURL : nil }
+        let working = 12_000_000_000
+        return loadedSize(model.transformerURL) + ((separate ?? model.textEncoderURL).map(loadedSize) ?? 0) + working
+    }
+
+    func prepareGenerator(_ encoder: StandaloneTextEncoder) {
+        if keptGenerator === encoder {
+            let needsRoom = loadedFlow.map { combinedImageBytes($0.model) > imageMemoryBudget } ?? false
+            if needsRoom || systemAvailableMemory() < 4_000_000_000 {
+                log("  Releasing image model to make room for prompt generation and conditioning")
+                unloadImageModels()
+            }
+            log("  Reusing loaded prompt generator (\(encoder.family))")
+        } else if encoder.isPromptGenerator {
+            unloadImageModels()
+        }
+    }
+
     private let memoryLock = NSLock()
     private var _economical = false
     /// The app's memory setting (Settings > Speicher), effective from the next run
@@ -136,7 +263,7 @@ final class Environment: @unchecked Sendable {
     /// The memory policy for right now; COMFY_SWIFT_MEMORY_ASSIST overrides it for tests.
     func memoryPolicy() -> MemoryPolicy {
         if let forced = ProcessInfo.processInfo.environment["COMFY_SWIFT_MEMORY_ASSIST"] { return .forAssist(forced) }
-        return .current(economical: economicalMemory, available: physFootprint() + systemAvailableMemory())
+        return .current(economical: economicalMemory, available: imageMemoryBudget)
     }
 
     /// Before each prompt: models that are still loaded follow the setting and the memory that is free now.
@@ -166,12 +293,10 @@ final class Environment: @unchecked Sendable {
     /// Frees the text encoder (8–16 GB) before an image model is loaded or runs: the model's own one and the one of a
     /// separate CLIP loader. It reads its weights again when a new prompt has to be encoded; encoded prompts stay.
     /// Automatic mode keeps it when both models and the working memory fit into what the Mac has free right now.
-    func releaseTextEncodersForSampling(_ model: FlowImageModel) {
+    func releaseTextEncodersForSampling(_ model: FlowImageModel, pixels: Double) {
         if model.policy.keepsTextEncoderIfItFits {
-            let separate = loadedText.flatMap { $0.encoder.family == model.family ? $0.encoder.weightsURL : nil }
-            let working = 12_000_000_000
-            let needed = loadedSize(model.transformerURL) + ((separate ?? model.textEncoderURL).map(loadedSize) ?? 0) + working
-            let available = physFootprint() + systemAvailableMemory()
+            let needed = combinedImageBytes(model)
+            let available = imageMemoryBudget
             let fits = needed <= available
             model.policy.releaseTextEncoderForSampling = !fits
             model.policy.cacheLimit = fits ? MemoryPolicy.performance(ram: 0).cacheLimit : MemoryPolicy.economical.cacheLimit
@@ -182,6 +307,10 @@ final class Environment: @unchecked Sendable {
             loadedText?.encoder.releaseTextEncoder()
         } else if let t = loadedText, t.encoder.family != model.family {
             t.encoder.releaseTextEncoder()  // a prompt generator or another family's encoder is of no use for this run
+        }
+        if hasKeptGenerator {
+            // Increase the reserve for large images and batches.
+            reserveFlowMemory(model, working: max(4_000_000_000, Int(min(256e9, pixels * 3_000))))
         }
     }
 
@@ -195,7 +324,7 @@ final class Environment: @unchecked Sendable {
     /// Prompt enhancer (Qwen3.5 / Qwen3.8 MLX folder), loaded lazily on its first generation.
     func loadLanguageModel(_ source: LLMSource) -> StandaloneTextEncoder {
         let key = "llm:" + source.url.path
-        if let t = loadedText, t.name == key { return t.encoder }
+        if let encoder = cachedEncoder(key) { return encoder }
         loadedText?.encoder.releaseTextEncoder()
         let encoder = source.encoder(in: self)
         encoder.cacheKey = key
@@ -206,7 +335,7 @@ final class Environment: @unchecked Sendable {
 
     func loadPromptEnhancer(_ dir: URL, key: String) throws -> StandaloneTextEncoder {
         let k = "pe:" + key
-        if let t = loadedText, t.name == k { return t.encoder }
+        if let encoder = cachedEncoder(k) { return encoder }
         loadedText = nil
         Memory.clearCache()
         let te = StandaloneTextEncoder.qwen35(directory: dir)
@@ -218,7 +347,7 @@ final class Environment: @unchecked Sendable {
     /// Gemma 3 (LTX-2.3 CLIP) as prompt generator; other models are unloaded first like in the Suite.
     func loadGemmaGenerator(_ dir: URL) throws -> StandaloneTextEncoder {
         let k = "gemma3:" + dir.path
-        if let t = loadedText, t.name == k { return t.encoder }
+        if let encoder = cachedEncoder(k) { return encoder }
         loadedText = nil
         Memory.clearCache()
         let te = StandaloneTextEncoder.gemma3(directory: dir)
@@ -232,7 +361,7 @@ final class Environment: @unchecked Sendable {
         // it is the prompt generator (generation only, no conditioning), shared with SDMLX_CLIPLoader
         if let m = qwen35Models()[name] { return try loadPromptEnhancer(m.url, key: name) }
         let key = type + ":" + name
-        if let t = loadedText, t.name == key { return t.encoder }
+        if let encoder = cachedEncoder(key) { return encoder }
         loadedText = nil
         Memory.clearCache()
         let te: StandaloneTextEncoder
@@ -579,6 +708,7 @@ final class Environment: @unchecked Sendable {
     func loadUNet(_ name: String) throws -> FlowImageModel {
         let key = "unet:" + name
         if let l = loadedFlow, l.name == key {
+            reserveFlowMemory(l.model)
             log("  Reusing loaded model · \(l.model.displayName)")
             return l.model
         }
@@ -595,6 +725,7 @@ final class Environment: @unchecked Sendable {
         let model = try makeFlow(family, url, textEncoder: nil, vae: nil)
         model.policy = policy
         log("Loaded \(key) in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, memory mode \(policy.name)")
+        reserveFlowMemory(model)
         loadedFlow = (key, model)
         return model
     }
@@ -603,6 +734,7 @@ final class Environment: @unchecked Sendable {
     func loadFlow(_ key: String) throws -> FlowImageModel {
         let policy = memoryPolicy()
         if let l = loadedFlow, l.name == key {
+            reserveFlowMemory(l.model)
             l.model.policy = policy
             log("  Reusing loaded model · \(l.model.displayName)")
             return l.model
@@ -660,6 +792,7 @@ final class Environment: @unchecked Sendable {
         }
         model.policy = policy
         log("Loaded \(key) in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, memory mode \(policy.name)")
+        reserveFlowMemory(model)
         loadedFlow = (key, model)
         return model
     }
@@ -829,6 +962,7 @@ final class Environment: @unchecked Sendable {
     }
 
     func loadModel(_ name: String) throws -> SDXLModel {
+        reserveImageMemory(16_000_000_000)
         // COMFY_SWIFT_MEMORY_ASSIST overrides the node setting (for tests: auto, balanced, low_memory, ...)
         let policy = memoryPolicy()
         if let l = loaded, l.name == name {
