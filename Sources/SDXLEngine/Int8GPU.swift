@@ -74,8 +74,10 @@ public enum Int8GPU {
     /// The parts of a weight this path can run, or nil.
     static func parts(_ w: StoredWeight) -> (packed: MLXArray, rowScale: MLXArray, n: Int, k: Int, hadamard: Bool)? {
         switch w {
-        case .rowInt8(.quantized(let p, _, _, _, _, let s), let scale): return (p, scale, s[0], s[1], false)
-        case .rotated(.rowInt8(.quantized(let p, _, _, _, _, let s), let scale), let h) where h.dim(0) == 256 && s[1] <= 65536:
+        case .rowInt8(.quantized(let p, _, _, _, _, let s), let scale) where s.count == 2 && s[1] > 0:
+            return (p, scale, s[0], s[1], false)
+        case .rotated(.rowInt8(.quantized(let p, _, _, _, _, let s), let scale), let h)
+            where s.count == 2 && h.dim(0) == 256 && s[1] >= 256 && s[1] % 256 == 0 && s[1] <= 65536:
             return (p, scale, s[0], s[1], true)
         default: return nil
         }
@@ -84,7 +86,8 @@ public enum Int8GPU {
     /// Products of one input with several weights; the activations are quantized once. nil when not applicable.
     static func linears(_ x: MLXArray, _ weights: [StoredWeight]) -> [MLXArray]? {
         let ps = weights.compactMap(parts)
-        guard !ps.isEmpty, ps.count == weights.count, ps.allSatisfy({ $0.hadamard == ps[0].hadamard && $0.k == ps[0].k }),
+        guard !ps.isEmpty, ps.count == weights.count, x.dim(-1) == ps[0].k,
+              ps.allSatisfy({ $0.hadamard == ps[0].hadamard && $0.k == ps[0].k }),
               x.size / ps[0].k >= minimumTokens else { return nil }
         let a = Activations(x, hadamard: ps[0].hadamard)
         return ps.map { matmul(a, packed: $0.packed, rowScale: $0.rowScale, n: $0.n, k: $0.k) }

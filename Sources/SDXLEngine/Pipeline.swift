@@ -249,12 +249,16 @@ public final class SDXLModel {
     var weightSource: [String: (component: SDXLComponent, key: String, part: Int)] = [:]
 
     var clipL: CLIPTextModel {
-        if _clipL == nil { reloadTextEncoders() }
-        return _clipL!
+        get throws {
+            if _clipL == nil { try reloadTextEncoders() }
+            return _clipL!
+        }
     }
     var clipG: CLIPTextModel {
-        if _clipG == nil { reloadTextEncoders() }
-        return _clipG!
+        get throws {
+            if _clipG == nil { try reloadTextEncoders() }
+            return _clipG!
+        }
     }
     public var textEncodersLoaded: Bool { _clipL != nil }
 
@@ -267,9 +271,8 @@ public final class SDXLModel {
         return (l, lk, g, gk)
     }
 
-    private func reloadTextEncoders() {
-        // The files were readable at load time; a failure here is fatal for this model.
-        let (l, _, g, _) = try! makeTextEncoders()
+    private func reloadTextEncoders() throws {
+        let (l, _, g, _) = try makeTextEncoders()
         _clipL = l
         _clipG = g
         appliedClipLoRAs = []  // fresh weights: LoRAs must be applied again
@@ -387,12 +390,12 @@ public final class SDXLModel {
         return t
     }
 
-    public func encode(_ text: String, clipLayer: Int? = nil) -> SDXLConditioning {
+    public func encode(_ text: String, clipLayer: Int? = nil) throws -> SDXLConditioning {
         let key = clipLayer.map { "\($0)|" + text } ?? text
         if let c = textCache[key] { return c }
         // ComfyUI-compatible: (word:1.2) weights and prompts longer than 77 tokens (chunks of 77)
-        let l = encodeWeighted(text, model: clipL, padWithEnd: true, layer: clipLayer)
-        let g = encodeWeighted(text, model: clipG, padWithEnd: false, layer: clipLayer)
+        let l = encodeWeighted(text, model: try clipL, padWithEnd: true, layer: clipLayer)
+        let g = encodeWeighted(text, model: try clipG, padWithEnd: false, layer: clipLayer)
         let n = min(l.context.dim(1), g.context.dim(1))
         let ctx = concatenated([l.context[0..., ..<n], g.context[0..., ..<n]], axis: -1)
         eval(ctx, g.pooled)
@@ -752,6 +755,8 @@ public enum PNGWriter {
 /// Decodes an NHWC latent [1, h, w, C] in overlapping tiles (factor 8), blending the seams with linear ramps.
 func decodeLatentTiled(_ z: MLXArray, tile: Int = 64, overlap: Int = 16, decode: (MLXArray) -> MLXArray) -> MLXArray {
     let h = z.dim(1), w = z.dim(2)
+    let tile = max(1, tile)
+    let overlap = min(max(0, overlap), tile - 1)
     let stride = tile - overlap
     func starts(_ n: Int) -> [Int] {
         if n <= tile { return [0] }

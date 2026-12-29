@@ -397,6 +397,7 @@ final class ModelDownloads: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             if let rangeStart, rangeStart > 0 {  // the server sends the whole file again
                 writeBase -= Int((try? handle?.offset()) ?? 0)
                 try? handle?.truncate(atOffset: 0)
+                try? handle?.seek(toFileOffset: 0)
             }
             completionHandler(.allow)
         case 401, 403: transferError = NodeError("Hugging Face requires sign-in for this file. Download it from the model page."); completionHandler(.cancel)

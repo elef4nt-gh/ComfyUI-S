@@ -120,8 +120,10 @@ public final class ONNXLite {
         }
         inputNames.removeAll { initializers[$0] != nil }
         // weights to MLX layouts once: conv kernels [O, I, kh, kw] -> [O, kh, kw, I]
+        var transposed: Set<String> = []
         for n in nodes where n.op == "Conv" {
-            if n.inputs.count > 1, case .float(let w)? = initializers[n.inputs[1]], w.ndim == 4 {
+            if n.inputs.count > 1, transposed.insert(n.inputs[1]).inserted,
+               case .float(let w)? = initializers[n.inputs[1]], w.ndim == 4 {
                 initializers[n.inputs[1]] = .float(w.transposed(0, 2, 3, 1))
             }
         }

@@ -387,6 +387,7 @@ enum LibraryBrowser {
         }
         let folder = try parts(q["folder"] ?? "")
         let offset = Int(q["offset"] ?? "0") ?? 0
+        guard offset >= 0 else { throw Failure(status: 400, message: "Invalid page size or offset.") }
         let dir = folder.isEmpty ? root : root.appending(path: folder.joined(separator: "/"))
         if folder.isEmpty && !FileManager.default.fileExists(atPath: root.path) {
             return q["view"] == "gallery" ? ["directories": [String](), "images": [JSON](), "total": 0, "warnings": [String]()] : ["items": [JSON](), "next": NSNull()]
@@ -398,6 +399,7 @@ enum LibraryBrowser {
                               recursive: !needle.isEmpty, needle: needle)
         if gallery {
             let limit = Int(q["limit"] ?? "48") ?? 48
+            guard limit >= 0 else { throw Failure(status: 400, message: "Invalid page size or offset.") }
             let matches = ordered(result.files, root: root, sort: q["sort"])
             let directories = ordered(result.directories, root: root, sort: q["sort"])
             let page = offset < matches.count ? Array(matches[offset ..< min(matches.count, offset + limit)]) : []

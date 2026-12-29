@@ -87,16 +87,21 @@ public enum VideoWriter {
                                            formatDescriptionOut: &fmt)
         }
         func appendAudio(_ start: Int, _ count: Int) {
-            guard let aIn, let fmt else { return }
+            guard let aIn, let fmt, count > 0, ch > 0 else { return }
             var block: CMBlockBuffer?
             let bytes = count * ch * 4
-            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
-                                               offsetToData: 0, dataLength: bytes, flags: 0, blockBufferOut: &block)
-            inter.withUnsafeBytes { raw in
-                _ = CMBlockBufferReplaceDataBytes(with: raw.baseAddress! + start * ch * 4, blockBuffer: block!, offsetIntoDestination: 0, dataLength: bytes)
+            let status = CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+                                                            offsetToData: 0, dataLength: bytes, flags: 0, blockBufferOut: &block)
+            guard status == kCMBlockBufferNoErr, let block else { return }
+            let copied: Bool = inter.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return false }
+                let offset = start * ch * 4
+                guard offset >= 0, bytes <= raw.count - offset else { return false }
+                return CMBlockBufferReplaceDataBytes(with: base + offset, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == kCMBlockBufferNoErr
             }
+            guard copied else { return }
             var sb: CMSampleBuffer?
-            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block!, formatDescription: fmt, sampleCount: count,
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: fmt, sampleCount: count,
                                                                  presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: CMTimeScale(video.sampleRate)),
                                                                  packetDescriptions: nil, sampleBufferOut: &sb)
             if let sb { aIn.append(sb) }
@@ -115,6 +120,9 @@ public enum VideoWriter {
                 let c = min(chunk, n - sample); appendAudio(sample, c); sample += c
                 if sample >= n { aIn.markAsFinished() }
             } else {
+                guard writer.status == .writing else {
+                    throw SDXLError.unsupported("Video writer: \(writer.error?.localizedDescription ?? "Status \(writer.status.rawValue)")")
+                }
                 Thread.sleep(forTimeInterval: 0.002)
             }
         }

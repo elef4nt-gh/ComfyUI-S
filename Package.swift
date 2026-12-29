@@ -25,8 +25,7 @@ let package = Package(
                 .product(name: "MLXRandom", package: "mlx-swift"),
             ],
             path: "Sources/SDXLEngine",
-            exclude: ["LICENSE-mlx-swift-examples.txt"],
-            swiftSettings: [.unsafeFlags(["-Ounchecked"])]
+            exclude: ["LICENSE-mlx-swift-examples.txt"]
         ),
         .executableTarget(
             name: "comfyui-s-server",

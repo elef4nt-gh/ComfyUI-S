@@ -66,7 +66,7 @@ if let path = args["dump-cond"], let promptsFile = args["prompts"], let outDir =
     let m = try SDXLModel(packageURL: URL(fileURLWithPath: path), configDir: env.configDir)
     let prompts = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: promptsFile))) as! [String]
     for (i, p) in prompts.enumerated() {
-        let c = m.encode(p)
+        let c = try m.encode(p)
         for (name, a) in [("ctx", c.context), ("pooled", c.pooled)] {
             let f = a.asType(.float32)
             try Data(f.asArray(Float.self).withUnsafeBufferPointer { Data(buffer: $0) })
@@ -630,7 +630,7 @@ if let t = args["moss-test"], let ref = args["ref"] {
 }
 if let path = args["debug-pooled"] {
     let m = try SDXLModel(packageURL: URL(fileURLWithPath: path), configDir: env.configDir)
-    let c = m.encode("a red fox sitting in a snowy forest")
+    let c = try m.encode("a red fox sitting in a snowy forest")
     print("pooled", c.pooled.asType(.float32)[0, ..<6].asArray(Float.self), "norm", sqrt((c.pooled.asType(.float32) * c.pooled.asType(.float32)).sum()).item(Float.self))
     print("context", c.context.asType(.float32)[0, 1, ..<4].asArray(Float.self), c.context.asType(.float32)[0, 1, 768 ..< 772].asArray(Float.self))
     exit(0)
@@ -1213,11 +1213,30 @@ api(.delete, "/userdata/:file") { _, ctx in
 }
 api(.post, "/userdata/:file/move/:dest") { req, ctx in
     guard let f = userFile(ctx), let d = userFile(ctx, "dest") else { return textResponse("bad path", status: .forbidden) }
+    guard FileManager.default.fileExists(atPath: f.path) else { return textResponse("not found", status: .notFound) }
+    if f.standardizedFileURL.path == d.standardizedFileURL.path {
+        return jsonResponse(fileInfo(f, relativeTo: env.userDir))
+    }
+    var sf = stat(), sd = stat()
+    let sameInode = stat(f.path, &sf) == 0 && stat(d.path, &sd) == 0 && sf.st_dev == sd.st_dev && sf.st_ino == sd.st_ino
+    if sameInode {
+        let tmp = f.deletingLastPathComponent().appending(path: ".\(f.lastPathComponent).rename-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.moveItem(at: f, to: tmp)
+        do {
+            try FileManager.default.moveItem(at: tmp, to: d)
+        } catch {
+            try? FileManager.default.moveItem(at: tmp, to: f)
+            throw error
+        }
+        return jsonResponse(fileInfo(d, relativeTo: env.userDir))
+    }
     if req.formQuery.get("overwrite") == "false", FileManager.default.fileExists(atPath: d.path) {
         return textResponse("File already exists", status: .conflict)
     }
-    try? FileManager.default.removeItem(at: d)
     try FileManager.default.createDirectory(at: d.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if FileManager.default.fileExists(atPath: d.path) {
+        try FileManager.default.removeItem(at: d)
+    }
     try FileManager.default.moveItem(at: f, to: d)
     return jsonResponse(fileInfo(d, relativeTo: env.userDir))
 }
@@ -1430,7 +1449,7 @@ router.get("/api/jobs") { req, _ -> Response in
     let offset = max(0, q.get("offset").flatMap { Int($0) } ?? 0)
     let limit = q.get("limit").flatMap { Int($0) }
     var page = Array(jobs.dropFirst(offset))
-    if let limit { page = Array(page.prefix(limit)) }
+    if let limit { page = Array(page.prefix(max(0, limit))) }
     return jsonResponse(["jobs": page, "pagination": ["offset": offset, "limit": limit as Any? ?? NSNull(), "total": total,
                                                        "has_more": offset + page.count < total] as JSON] as JSON)
 }
