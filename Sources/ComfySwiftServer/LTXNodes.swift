@@ -258,6 +258,7 @@ func ltxNodes(env: Environment) -> [NodeDef] {
             try model.prepareReuse(automatic: !ctx.env.economicalMemory && currentPolicy.keepsTextEncoderIfItFits,
                                    available: ctx.env.imageMemoryBudget - adapterBytes,
                                    width: plan.width, height: plan.height, frames: plan.frames)
+            if model.streamsGemma { log("  LTX · Gemma 3 BF16 · streaming one layer at a time") }
             let mode = stringInput(inputs, "sampling_mode") ?? "distilled"
             let seed = asUInt64(inputs["seed"]) ?? 42
             let resolution = stringInput(inputs, "resolution_mode") ?? scale2

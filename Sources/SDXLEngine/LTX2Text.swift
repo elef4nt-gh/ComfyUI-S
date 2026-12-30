@@ -95,6 +95,104 @@ struct LTXTokenizerCache {
     }
 }
 
+/// LTX conditioning only. Keep the table of contents and the small normalization
+/// vectors, then read one layer's projections in file order. A layer may span files.
+struct GemmaBF16Layers {
+    private static let prefix = "language_model.model."
+    private typealias Group = [URL: (file: BlockStream, keys: [String])]
+    private let parts: [Group]
+    private let norms: Group
+    let table: BlockStream
+    let hidden: Int, heads: Int, kvHeads: Int
+    var count: Int { parts.count }
+
+    init?(files: [URL]) throws {
+        guard ProcessInfo.processInfo.environment["SEQ_READ"] != "0" else { return nil }
+        let prefix = Self.prefix, embedding = prefix + "embed_tokens.weight", layers = prefix + "layers."
+        var owners = [String: BlockStream]()
+        var indices = Set<Int>()
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            try RunCancellation.check()
+            let shard = try BlockStream(url: file)
+            for (name, entry) in shard.entries where name.hasPrefix(prefix) {
+                guard entry.dtype == "BF16", owners[name] == nil else { return nil }
+                owners[name] = shard
+                if name.hasPrefix(layers),
+                   let i = Int(name.dropFirst(layers.count).prefix(while: { $0.isNumber })) {
+                    indices.insert(i)
+                }
+            }
+        }
+        guard let table = owners[embedding], let shape = table.shape(embedding), shape.count == 2,
+              !indices.isEmpty, indices == Set(0..<indices.count) else { return nil }
+        func checked(_ key: String, _ expected: [Int]) throws -> BlockStream {
+            guard let file = owners[key], let e = file.entries[key], e.shape == expected else {
+                throw SDXLError.unsupported("Invalid Gemma 3 tensor: \(key)")
+            }
+            var bytes = 2
+            for n in expected {
+                guard n > 0, n <= e.length / bytes else { throw SDXLError.unsupported("Invalid Gemma 3 dimensions: \(key)") }
+                bytes *= n
+            }
+            guard bytes == e.length else { throw SDXLError.unsupported("Invalid Gemma 3 size: \(key)") }
+            return file
+        }
+        _ = try checked(embedding, shape)
+        let h = shape[1], first = prefix + "layers.0."
+        func rows(_ stem: String) throws -> Int {
+            let key = first + stem + ".weight"
+            guard let n = owners[key]?.shape(key)?.first, n > 0 else {
+                throw SDXLError.unsupported("Missing Gemma 3 projection: \(key)")
+            }
+            return n
+        }
+        let q = try rows("self_attn.q_proj"), k = try rows("self_attn.k_proj"), ff = try rows("mlp.up_proj")
+        guard q % 256 == 0, k % 256 == 0, q % k == 0 else {
+            throw SDXLError.unsupported("Invalid Gemma 3 attention dimensions")
+        }
+        let matrices = ["self_attn.q_proj": [q,h], "self_attn.k_proj": [k,h], "self_attn.v_proj": [k,h],
+                        "self_attn.o_proj": [h,q], "mlp.up_proj": [ff,h], "mlp.gate_proj": [ff,h], "mlp.down_proj": [h,ff]]
+        let vectors = ["self_attn.q_norm": 256, "self_attn.k_norm": 256, "input_layernorm": h,
+                       "post_attention_layernorm": h, "pre_feedforward_layernorm": h, "post_feedforward_layernorm": h]
+        var groups = [Group](), small = Group()
+        for i in 0..<indices.count {
+            let p = prefix + "layers.\(i)."
+            var keys = Group()
+            for (stem, dims) in matrices {
+                let key = p + stem + ".weight"
+                let file = try checked(key, dims)
+                keys[file.url, default: (file, [])].keys.append(key)
+            }
+            groups.append(keys)
+            for (stem, dim) in vectors {
+                let key = p + stem + ".weight"
+                let file = try checked(key, [dim])
+                small[file.url, default: (file, [])].keys.append(key)
+            }
+        }
+        self.table = table
+        hidden = h
+        heads = q / 256
+        kvHeads = k / 256
+        parts = groups
+        norms = small
+    }
+
+    private func read(_ group: Group) throws -> [String: StoredWeight] {
+        var weights = [String: StoredWeight]()
+        for (file, keys) in group.values {
+            try RunCancellation.check()
+            defer { file.finish() }
+            let values = try file.orderedWeights(keys, stripping: Self.prefix)
+            weights.merge(values) { current, _ in current }
+        }
+        return weights
+    }
+
+    func normalization() throws -> [String: StoredWeight] { try read(norms) }
+    func projections(_ layer: Int) throws -> [String: StoredWeight] { try read(parts[layer]) }
+}
+
 /// Gemma 3 text model (mlx_lm gemma3_text): returns the embedding output and every layer's output.
 public final class Gemma3Text {
     let w: [String: StoredWeight]
@@ -107,6 +205,17 @@ public final class Gemma3Text {
     // Generation needs the complete tied output matrix. Only LTX conditioning
     // can fetch the rows of the input tokens from an open ConvRot package.
     private let embeddingTable: BlockStream?
+    private var streamed: GemmaBF16Layers?
+
+    init(streaming source: GemmaBF16Layers) throws {
+        streamed = source
+        embeddingTable = source.table
+        hidden = source.hidden
+        layers = source.count
+        heads = source.heads
+        kvHeads = source.kvHeads
+        w = try source.normalization()
+    }
 
     public convenience init(dir: URL) throws {
         try self.init(dir: dir, sparse: false)
@@ -229,6 +338,9 @@ public final class Gemma3Text {
             return (f * tab.0 + concatenated([-h[1], h[0]], axis: -1) * tab.1).asType(v.dtype)
         }
         for i in 0 ..< layers {
+            try RunCancellation.check()
+            // eval(x) below finishes the GPU reads before these projections leave scope.
+            let w = try streamed?.projections(i) ?? self.w
             let p = "layers.\(i)."
             let tab = (i + 1) % slidingPattern == 0 ? global : local
             let h = norm(x, p + "input_layernorm.weight")
@@ -389,9 +501,10 @@ public final class LTX2TextEncoder {
         try self.init(gemmaDir: gemmaDir, connector: connector, tokenizer: tokenizer, cachedConnector: nil)
     }
 
-    init(gemmaDir: URL, connector: URL, tokenizer: GemmaTokenizer?, cachedConnector: LTX2Connector?) throws {
+    init(gemmaDir: URL, connector: URL, tokenizer: GemmaTokenizer?, cachedConnector: LTX2Connector?,
+         streaming: GemmaBF16Layers? = nil) throws {
         self.tokenizer = try tokenizer ?? GemmaTokenizer(url: gemmaDir.appending(path: "tokenizer.json"))
-        let g = try Gemma3Text(dir: gemmaDir, sparse: true)
+        let g = try streaming.map { try Gemma3Text(streaming: $0) } ?? Gemma3Text(dir: gemmaDir, sparse: true)
         states = { try g.allHiddenStates($0, valid: $1, positionOffset: Self.contextLength - $0.count) }
         self.connector = try cachedConnector ?? LTX2Connector(url: connector)
         gemma4 = false

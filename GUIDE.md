@@ -2,7 +2,7 @@
 
 Run the ComfyUI editor on an Apple Silicon Mac with a local Swift and MLX engine. The app uses the GPU and requires no Python installation.
 
-**0.5.66 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
+**0.5.67 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
 
 ## Installing the beta
 
@@ -650,7 +650,10 @@ For compatible Gemma 3 BF16 files, LTX reads just the input embedding rows
 used by the prompt. With **Automatic** on Macs with 64 GB or more, the app
 can also keep the video model and the connector that maps text to video and
 audio features. Changing only the seed can then skip both loading stages.
-A new prompt can still require reloading Gemma and the video model. Longer
+For a new prompt, Automatic can read compatible Gemma 3 BF16 weights one
+layer at a time while the video model stays loaded. The log shows “streaming
+one layer at a time” when this mode is selected. On larger Macs the entire
+encoder may fit in memory. Longer
 clips, large adapters or other apps may leave less room for reuse.
 
 Choose **Low Memory** to release these weights between jobs. Encoded prompts

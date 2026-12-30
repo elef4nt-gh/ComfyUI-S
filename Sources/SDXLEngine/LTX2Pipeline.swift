@@ -108,6 +108,8 @@ public final class LTX2Model {
     private var connectorBudget = 0
     private var retainEncoder = false
     private var automaticReuse = false
+    private var streamedGemma: GemmaBF16Layers?
+    public var streamsGemma: Bool { streamedGemma != nil }
     private let forceKeep = ProcessInfo.processInfo.environment["LTX_KEEP"].map { $0 == "1" }
     private var weightFiles: [WeightFile] = []
 
@@ -128,6 +130,7 @@ public final class LTX2Model {
 
     /// Called only on the executor, including for an idle memory pressure warning.
     public func releaseWeights() {
+        streamedGemma = nil
         transformerStore = nil
         textEncoder = nil
         retainedConnector = nil
@@ -158,8 +161,22 @@ public final class LTX2Model {
         let budget = min(available, ram * 3 / 5)
         let pixels = Double(width) * Double(height) * Double(frames)
         let reserve = Self.workingReserve(pixels: pixels)
-        automaticReuse = automatic && ram >= 64 << 30 && budget >= reserve
-        connectorBudget = automaticReuse ? budget - reserve : 0
+        let eligible = automatic && ram >= 64 << 30
+        // Text and video run in separate phases. A streamed text pass needs room
+        // for the video weights, connector and one Gemma layer. Keep at least a
+        // third of physical memory outside this budget, even for long clips.
+        let streamedBudget = min(available, ram * 2 / 3)
+        let fullEncoderFits = budget >= reserve + 36 * gb
+        if eligible, !fullEncoderFits, forceKeep == nil, streamedBudget >= max(reserve, 36 * gb) {
+            if streamedGemma == nil {
+                streamedGemma = try GemmaBF16Layers(files: files.filter { $0.pathExtension == "safetensors" })
+            }
+        } else {
+            streamedGemma = nil
+        }
+        automaticReuse = eligible && (budget >= reserve || streamsGemma)
+        // The extra headroom for streaming never increases the connector cache.
+        connectorBudget = automaticReuse ? max(0, budget - reserve) : 0
         if let connector = retainedConnector, (connector.denseBytes ?? Int.max) > connectorBudget {
             retainedConnector = nil
         }
@@ -263,6 +280,7 @@ public final class LTX2Model {
     public func withGemma(_ dir: URL) throws -> LTX2Model {
         if dir != gemmaDir {
             gemmaDir = dir
+            streamedGemma = nil
             textEncoder = nil
             retainedConnector = nil
             if !is25 { promptCache.removeAll() }
@@ -306,17 +324,21 @@ public final class LTX2Model {
         }
         // On a cache hit a seed change can go straight to sampling. On a
         // new prompt, make room for Gemma before allocating any of its weights.
-        if automaticReuse, forceKeep == nil, transformerStore != nil, textEncoder == nil,
-           !retainEncoder || systemAvailableMemory() < 38_000_000_000 {
-            transformerStore = nil
-            Memory.clearCache()
+        if automaticReuse, forceKeep == nil, transformerStore != nil, textEncoder == nil {
+            let available = systemAvailableMemory()
+            let textReserve = retainedConnector == nil ? 12_000_000_000 : 6_000_000_000
+            let canKeep = streamsGemma ? available >= textReserve : retainEncoder && available >= 38_000_000_000
+            if !canKeep {
+                transformerStore = nil
+                Memory.clearCache()
+            }
         }
         let tl = Date()
         defer { if ProcessInfo.processInfo.environment["LTX_TIMING"] != nil { print(String(format: "  encode gesamt: %.1f s", Date().timeIntervalSince(tl))) } }
         if textEncoder == nil {
             textEncoder = is25 ? try LTX2TextEncoder(ltx25Package: package, tokenizer: cached.tokenizer)
                 : try LTX2TextEncoder(gemmaDir: gemmaDir, connector: isCheckpoint ? package : package.appending(path: "connector.safetensors"), tokenizer: cached.tokenizer,
-                                      cachedConnector: retainedConnector)
+                                      cachedConnector: retainedConnector, streaming: streamedGemma)
             if let connector = textEncoder?.connector, let bytes = connector.denseBytes, bytes <= connectorBudget {
                 retainedConnector = connector
             }

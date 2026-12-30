@@ -32,10 +32,10 @@ try Device.withDefaultDevice(.cpu) {
         weights[p + "self_attn.o_proj.weight"] = weight([hidden, 256])
         for k in ["gate_proj", "up_proj", "down_proj"] { weights[p + "mlp." + k + ".weight"] = weight([hidden, hidden]) }
     }
-    // Separate embedding shard exercises the LTX row reader while the
-    // reference below still goes through the full MLX model loader.
-    try save(arrays: weights.filter { $0.key.contains("embed_tokens") }, url: dir.appending(path: "embedding.safetensors"))
-    try save(arrays: weights.filter { !$0.key.contains("embed_tokens") }, url: dir.appending(path: "weights.safetensors"))
+    // Split each layer across files and exercise the embedding row reader.
+    func firstShard(_ key: String) -> Bool { key.contains("embed_tokens") || key.hasSuffix(".k_proj.weight") }
+    try save(arrays: weights.filter { firstShard($0.key) }, url: dir.appending(path: "embedding.safetensors"))
+    try save(arrays: weights.filter { !firstShard($0.key) }, url: dir.appending(path: "weights.safetensors"))
     var connector: [String: MLXArray] = [:]
     for k in ["audio", "video"] {
         connector["text_embedding_projection.\(k)_aggregate_embed.weight"] = weight([dim, hidden * (depth + 1)])
@@ -70,8 +70,11 @@ try Device.withDefaultDevice(.cpu) {
     }
     try prepare(true)
     let before = try model.encode("aa")
+    let normal = try te.encode("aa")
+    precondition(abs(normal.0 - before.0).max().item(Float.self) == 0)
+    precondition(abs(normal.1 - before.1).max().item(Float.self) == 0)
     if ProcessInfo.processInfo.physicalMemory >= 64 << 30 {
-        precondition(model.retainedTextBytes > 0)
+        precondition(model.streamsGemma && model.retainedTextBytes > 0)
     }
     try prepare(true)
     let hit = try model.encode("aa")
@@ -83,7 +86,12 @@ try Device.withDefaultDevice(.cpu) {
     let after = try model.encode("aa")
     precondition(abs(target.0 - after.0).max().item(Float.self) == 0)
     precondition(abs(target.1 - after.1).max().item(Float.self) == 0)
+    try model.prepareReuse(automatic: true, available: 44_000_000_000, width: 704, height: 1280, frames: 169)
+    precondition(model.streamsGemma == (ProcessInfo.processInfo.physicalMemory >= 64 << 30))
+    try model.prepareReuse(automatic: true, available: 42_000_000_000, width: 704, height: 1280, frames: 169)
+    precondition(!model.streamsGemma)
     try prepare(false)
+    precondition(!model.streamsGemma)
     precondition(model.retainedTextBytes == 0 && !model.hasTransformer)
     let stillCached = try model.encode("aa")
     precondition(after.0 === stillCached.0)

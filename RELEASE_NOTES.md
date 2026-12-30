@@ -1,8 +1,12 @@
-# ComfyUI-S 0.5.66 · Beta
+# ComfyUI-S 0.5.67 · Beta
 
-29 December 2026 · Apple Silicon · macOS 14 or later
+30 December 2026 · Apple Silicon · macOS 14 or later
 
 Use the [installation guide](GUIDE.md#installing-the-beta) to verify the disk image and install the app. Quit the previous version before replacing it. Keep a backup of your workflows. The app uses an ad hoc signature and has no automatic update feed in this build.
+
+## Changes in 0.5.67
+
+- LTX 2.3 can read Gemma 3 BF16 one layer at a time on Macs with 64 GB or more in Automatic mode. This lets the video model stay loaded across prompt changes when memory permits.
 
 ## Changes in 0.5.66
 
