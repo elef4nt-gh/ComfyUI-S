@@ -1,8 +1,12 @@
-# ComfyUI-S 0.5.68 · Beta
+# ComfyUI-S 0.5.69 · Beta
 
 30 December 2026 · Apple Silicon · macOS 14 or later
 
 Use the [installation guide](GUIDE.md#installing-the-beta) to verify the disk image and install the app. Quit the previous version before replacing it. Keep a backup of your workflows. The app uses an ad hoc signature and has no automatic update feed in this build.
+
+## Changes in 0.5.69
+
+- Pin folders in the Mac app with **+** in the image or prompt browser. Both browsers share these tabs and open files in place. Removing a tab keeps the files.
 
 ## Changes in 0.5.68
 

@@ -266,7 +266,7 @@ final class PromptQueue: @unchecked Sendable {
                         for root in [env.inputDir, env.outputDir, env.tempDir] {
                             let clean = name.replacingOccurrences(of: " [output]", with: "").replacingOccurrences(of: " [input]", with: "")
                                 .replacingOccurrences(of: " [temp]", with: "")
-                            if let u = safeChild(root, clean), let a = try? FileManager.default.attributesOfItem(atPath: u.path) {
+                            if let u = LibraryBrowser.mediaFile(env, root: root, name: clean), let a = try? FileManager.default.attributesOfItem(atPath: u.path) {
                                 parts.append("\((a[.size] as? Int) ?? 0)@\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)")
                                 break
                             }

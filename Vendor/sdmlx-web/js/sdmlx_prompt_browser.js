@@ -1,6 +1,6 @@
 import { api } from "../../../scripts/api.js";
 
-import { browserSources, imageReference, imageViewURL, openFileBrowser } from "./sdmlx_image_browser.js";
+import { browserSource, browserSources, imageReference, imageViewURL, openFileBrowser } from "./sdmlx_image_browser.js";
 
 export function importPrompt(node, slot, text, reference) {
   const editor = node.widgets.find(w => w.name === `prompt_${slot}`);
@@ -30,7 +30,8 @@ function rememberFolder(node, library, path) {
   node.properties ??= {};
   const previous = node.properties[LOCATION];
   if (previous?.library === library && previous[library] === path) return;
-  const folders = Object.fromEntries(browserSources.map(([key]) => [key, savedFolder(node, key)]));
+  const keys = new Set(["input", "output", ...Object.keys(previous ?? {}).filter(browserSource)]);
+  const folders = Object.fromEntries([...keys].map(key => [key, savedFolder(node, key)]));
   node.properties[LOCATION] = {...folders, library, [library]:path};
   node.graph?.incrementVersion?.();
   node.graph?.change?.();
@@ -118,7 +119,7 @@ export function openPromptBrowser(node, pickFile = false, droppedFile) {
   const editor = node.widgets.find(w => w.name === `prompt_${slot}`);
   const graph = node.graph;
   const previous = node.properties?.[LOCATION]?.library;
-  const type = browserSources.some(([key]) => key === previous) ? previous : 'input';
+  const type = browserSource(previous) ? previous : 'input';
   return openFileBrowser({
     title:'Browse prompts', heading:`Browse prompts · Slot ${slot}`, noun:'file', sources:browserSources,
     initial:{type, subfolder:savedFolder(node, type)},

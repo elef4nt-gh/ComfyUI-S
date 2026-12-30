@@ -376,7 +376,10 @@ func browserFailure(_ e: Error) -> Response {
 }
 func libraryRoot(_ kind: String) throws -> URL {
     switch kind { case "input": return env.inputDir; case "output": return env.outputDir
-    default: throw LibraryBrowser.Failure(status: 400, message: "Choose input or output.") }
+    default:
+        guard let root = BrowserFolders.root(kind) else { throw LibraryBrowser.Failure(status: 400, message: "Unknown image folder.") }
+        return root
+    }
 }
 api(.get, "/sdmlx/image-browser") { req, _ in
     let q = req.formQuery
@@ -385,7 +388,8 @@ api(.get, "/sdmlx/image-browser") { req, _ in
         let root = try libraryRoot(kind), limit = Int(q.get("limit") ?? "48") ?? 48, offset = Int(q.get("offset") ?? "0") ?? 0
         let page = try LibraryBrowser.browse(root: root, kind: kind, sub: q.get("subfolder") ?? "",
                                              query: q.get("q") ?? "", offset: offset, limit: limit,
-                                             sort: q.get("sort"), refresh: q.get("refresh") == "1", menu: q.get("menu") == "1")
+                                             sort: q.get("sort"), refresh: q.get("refresh") == "1", menu: q.get("menu") == "1",
+                                             focus: q.get("focus"))
         return jsonResponse(page)
     } catch { return browserFailure(error) }
 }
@@ -407,6 +411,7 @@ api(.post, "/sdmlx/image-browser/trash") { req, _ in
     do {
         guard let body = parseJSON(try await readBody(req)) as? JSON else { throw LibraryBrowser.Failure(status: 400, message: "Invalid request.") }
         let kind = body["type"] as? String ?? "input"
+        guard ["input", "output"].contains(kind) else { return Response(status: .forbidden) }
         let f = try LibraryBrowser.imageFile(root: try libraryRoot(kind), sub: body["subfolder"] as? String ?? "", name: body["filename"] as? String ?? "")
         try LibraryBrowser.trash(f)
         ImageListings.shared.invalidate()
@@ -423,7 +428,9 @@ api(.get, "/sdmlx/prompt-browser") { req, _ in
 api(.post, "/sdmlx/prompt-browser/trash") { req, _ in
     do {
         guard let body = parseJSON(try await readBody(req)) as? JSON, let path = body["path"] as? String else { throw LibraryBrowser.Failure(status: 400, message: "Invalid prompt path.") }
-        let root = try LibraryBrowser.promptRoot(env, body["library"] as? String ?? "")
+        let library = body["library"] as? String ?? ""
+        guard ["input", "output", "prompts"].contains(library) else { return Response(status: .forbidden) }
+        let root = try LibraryBrowser.promptRoot(env, library)
         let p = try LibraryBrowser.parts(path)
         guard p.last?.lowercased().hasSuffix(".txt") == true else { throw LibraryBrowser.Failure(status: 400, message: "Choose a text file in the prompt library.") }
         try LibraryBrowser.trash(root.appending(path: p.joined(separator: "/")))
@@ -676,7 +683,7 @@ api(.head, "/view") { req, _ in
     default: root = env.outputDir
     }
     let name = q.get("filename") ?? ""
-    guard !name.isEmpty, let folder = safeChild(root, q.get("subfolder") ?? ""), let f = safeChild(folder, name),
+    guard !name.isEmpty, let f = LibraryBrowser.mediaFile(env, root: root, folder: q.get("subfolder") ?? "", name: name),
           let size = (try? FileManager.default.attributesOfItem(atPath: f.path))?[.size] as? Int else {
         return Response(status: .notFound)
     }
@@ -696,7 +703,7 @@ api(.get, "/view") { req, _ in
     case "temp": root = env.tempDir
     default: root = env.outputDir
     }
-    guard !name.isEmpty, let folder = safeChild(root, sub), let f = safeChild(folder, name),
+    guard !name.isEmpty, let f = LibraryBrowser.mediaFile(env, root: root, folder: sub, name: name),
           let d = try? Data(contentsOf: f, options: .mappedIfSafe) else { return textResponse("not found", status: .notFound) }
     if let channel = q.get("channel"), channel == "rgb" || channel == "a", let png = imageChannelPNG(f, channel: channel) {
         return dataResponse(png, contentType: "image/png")

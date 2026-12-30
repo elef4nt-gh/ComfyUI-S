@@ -6,12 +6,16 @@ const INSTALLED = Symbol.for("sdmlx.imageBrowser");
 const FOLDER_OPTIONS = Symbol.for("sdmlx.imageFolderOptions");
 const LOCATION = "sdmlx_image_browser_folder";
 export const browserSources = [["input", "Input"], ["output", "Output"]];
+const pinned = type => typeof type === "string" && /^pin-[a-f0-9]{16}$/.test(type);
+export const browserSource = type => type === "input" || type === "output" || pinned(type);
+const pinPrefix = type => pinned(type) ? "@" + type + "/" : "";
 let activeDialog;
 
 export function referenceLocation(value) {
   if (typeof value !== 'string' || !value || value.endsWith(' [temp]')) return;
-  const type = value.endsWith(' [output]') ? 'output' : 'input';
-  const path = type === 'output' ? value.slice(0, -9) : value;
+  const pin = /^@(pin-[a-f0-9]{16})\//.exec(value);
+  const type = pin ? pin[1] : value.endsWith(' [output]') ? 'output' : 'input';
+  const path = value.replace(/ \[(?:input|output)\]$/, '').slice(pinPrefix(type).length);
   const split = path.lastIndexOf('/');
   const item = {type, filename: path.slice(split + 1), subfolder: split < 0 ? '' : path.slice(0, split)};
   try { imageReference(item); return {type, subfolder: item.subfolder}; } catch { return; }
@@ -43,7 +47,7 @@ export function rememberMaskSource(node, edit, previous) {
 
 export function imageFolder(node) {
   const saved = node.properties?.[LOCATION];
-  if (saved && ['input', 'output'].includes(saved.type) && validFolder(saved.type, saved[saved.type])) {
+  if (saved && browserSource(saved.type) && validFolder(saved.type, saved[saved.type])) {
     return {type: saved.type, subfolder: saved[saved.type]};
   }
   return referenceLocation(browserSelection(node))
@@ -55,7 +59,7 @@ export function rememberImageFolder(node, location) {
   node.properties ??= {};
   const old = node.properties[LOCATION];
   const saved = {type: location.type};
-  for (const kind of ['input', 'output']) {
+  for (const kind of new Set(['input', 'output', ...Object.keys(old ?? {}).filter(pinned)])) {
     saved[kind] = validFolder(kind, old?.[kind]) ? old[kind] : '';
   }
   saved[location.type] = location.subfolder;
@@ -94,18 +98,22 @@ export function installFolderOptions(node) {
 }
 
 export function imageReference(item) {
-  if (!item || !["input", "output"].includes(item.type)) throw new Error("Invalid image source.");
+  if (!item || !browserSource(item.type)) throw new Error("Invalid image source.");
   const { filename, subfolder = "" } = item;
   if (typeof filename !== "string" || !filename || /[/\\\0]/.test(filename) ||
       typeof subfolder !== "string" || /[\\\0]/.test(subfolder) ||
       subfolder.startsWith("/") || subfolder.split("/").some(p => p === ".." || p === ".") ||
       /^[^/]*:/.test(subfolder)) throw new Error("Invalid image path.");
-  return `${subfolder ? `${subfolder}/` : ""}${filename}${item.type === "output" ? " [output]" : ""}`;
+  return pinPrefix(item.type) + `${subfolder ? `${subfolder}/` : ""}${filename}${item.type === "output" ? " [output]" : ""}`;
 }
 
 export function imageViewURL(item, preview = false) {
   imageReference(item);
   const query = new URLSearchParams({filename: item.filename, subfolder: item.subfolder || "", type: item.type});
+  if (!preview && pinned(item.type)) {
+    query.set("type", "input");
+    query.set("subfolder", ["@" + item.type, item.subfolder].filter(Boolean).join("/"));
+  }
   return `${preview ? '/sdmlx/image-browser/thumbnail' : '/view'}?${query}`;
 }
 
@@ -191,6 +199,7 @@ export function decorateImageMenu(root, values) {
     const thumb = document.createElement("img");
     thumb.className = "sdmlx-menu-thumb"; thumb.alt = ""; thumb.loading = "lazy"; thumb.decoding = "async";
     thumb.src = api.apiURL(`${imageViewURL({...location, filename: path.slice(path.lastIndexOf("/") + 1)}, true)}&v=${stamp}`);
+    if (pinned(location.type)) entry.textContent = path.slice(pinPrefix(location.type).length);
     entry.prepend(thumb); entry.classList.add("sdmlx-menu-entry");
     count++;
   }
@@ -211,7 +220,7 @@ export async function openImageDropdown(node, event, button, step = 0) {
     const response = await api.fetchApi(`/sdmlx/image-browser?${query}`);
     if (!current()) return;
     if (!response.ok) {
-      if (response.status === 404 && location.subfolder) {
+      if (response.status === 404 && location.subfolder && !pinned(location.type)) {
         rememberImageFolder(node, {type: location.type, subfolder: ''});
         return openImageDropdown(node, event, button, step);
       }
@@ -223,7 +232,7 @@ export async function openImageDropdown(node, event, button, step = 0) {
     // building tens of thousands of DOM elements in a single context menu.
     if (!step && paths.length > 500) return openImageBrowser(node);
     const suffix = location.type === 'output' ? ' [output]' : '';
-    const values = paths.map(path => path + suffix);
+    const values = paths.map(path => pinPrefix(location.type) + path + suffix);
     async function choose(next) {
       if (!current() || !values.includes(next)) return;
       const path = suffix ? next.slice(0, -suffix.length) : next;
@@ -244,7 +253,7 @@ export async function openImageDropdown(node, event, button, step = 0) {
       ? new MouseEvent('click', {clientX: rect.left, clientY: rect.bottom, view: window}) : event;
     const menu = new LiteGraph.ContextMenu([...values, null,
       {content: 'Browse images…', callback: () => openImageBrowser(node)}], {
-      event: menuEvent, title: `${location.type}/${location.subfolder}`, className: 'dark',
+      event: menuEvent, title: `${pinned(location.type) ? "Pinned" : location.type}/${location.subfolder}`, className: 'dark',
       scale: Math.max(1, app.canvas?.ds?.scale ?? 1), callback: choose,
     });
     decorateImageMenu(menu?.root, values);
@@ -341,6 +350,13 @@ const BROWSER_STYLE = `
     padding: 14px 18px; border-bottom: 1px solid var(--sdmlx-line); }
   .sdmlx-image-browser h2 { margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
   .sdmlx-image-browser .sdmlx-spacer { flex: 1; }
+  .sdmlx-image-browser .sdmlx-tabs { min-width:0; overflow-x:auto; scrollbar-width:thin; }
+  .sdmlx-image-browser .sdmlx-tabs > * { flex:none; white-space:nowrap; }
+  .sdmlx-image-browser .sdmlx-pinned { display:flex; align-items:center; gap:1px; }
+  .sdmlx-image-browser .sdmlx-pinned button:first-child { max-width:180px; overflow:hidden; text-overflow:ellipsis; }
+  .sdmlx-image-browser .sdmlx-pinned .sdmlx-unpin { padding:5px; font-size:15px; }
+  .sdmlx-image-browser .sdmlx-pinned .sdmlx-unpin:hover { background:var(--sdmlx-line); }
+  .sdmlx-image-browser .sdmlx-pin { flex:none; font-size:20px; padding:2px 9px; }
   .sdmlx-image-browser .sdmlx-tabs { display: inline-flex; padding: 3px; gap: 2px;
     background: var(--sdmlx-field); border: 1px solid var(--sdmlx-line); border-radius: 9px; }
   .sdmlx-image-browser .sdmlx-tabs button { border: 0; background: none; border-radius: 6px;
@@ -468,6 +484,11 @@ export function openImageBrowser(node) {
     },
     remember: (type, subfolder) => rememberImageFolder(node, {type, subfolder}),
     selected: () => browserSelection(node),
+    focus(type, folder) {
+      const value = browserSelection(node), origin = referenceLocation(value);
+      if (origin?.type !== type || origin.subfolder !== folder) return;
+      return value.slice(pinPrefix(type).length).replace(/ \[(?:input|output)\]$/, "");
+    },
     listURL: query => `/sdmlx/image-browser?${query}`,
     setupHeader({dialog, action}) {
       if (upload) action("Upload image…", () => {
@@ -516,9 +537,47 @@ export function openFileBrowser(config) {
   make("h2", config.heading || config.title, header);
   const tabs = make("div", null, header, "sdmlx-tabs");
   tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Source");
-  const sources = {};
-  for (const [value, label] of config.sources) {
-    sources[value] = button(label, () => switchSource(value), tabs);
+  const bridge = globalThis.webkit?.messageHandlers?.comfyBrowserFolders;
+  const sources = Object.create(null);
+  function renderTabs(pins) {
+    tabs.replaceChildren();
+    for (const key of Object.keys(sources)) delete sources[key];
+    for (const [value, label] of config.sources) {
+      sources[value] = button(label, () => switchSource(value), tabs);
+    }
+    for (const {id, label} of pins) {
+      if (!pinned(id)) continue;
+      const group = make("div", null, tabs, "sdmlx-pinned");
+      sources[id] = button(label, () => switchSource(id), group);
+      sources[id].title = label;
+      const remove = button("×", () => updatePins("unpin", id), group, "sdmlx-unpin");
+      remove.title = "Unpin " + label + " · Keep files";
+      remove.setAttribute("aria-label", "Unpin " + label);
+    }
+  }
+  renderTabs([]);
+  let pending = false;
+  async function updatePins(action, id) {
+    if (pending) return;
+    pending = true;
+    try {
+      const result = await bridge.postMessage(id ? {action, id} : {action});
+      if (!dialog.open) return;
+      renderTabs(result.tabs);
+      const next = result.selected || (sources[source] ? source : "input");
+      if (next !== source) switchSource(next);
+      else if (action === "list" && !view) load();
+      else { showSource(); showPath(); }
+    } catch (error) {
+      if (!dialog.open) return;
+      if (!view) { source = "input"; folder = config.folderFor(source); load(); }
+      status.textContent = error.message || "Could not update pinned folders.";
+    } finally { pending = false; }
+  }
+  if (bridge) {
+    const plus = button("+", () => updatePins("pin"), header, "sdmlx-action sdmlx-pin");
+    plus.title = "Pin folder in both browsers";
+    plus.setAttribute("aria-label", "Pin folder");
   }
   make("div", null, header, "sdmlx-spacer");
   const onOpen = config.setupHeader({
@@ -615,16 +674,19 @@ export function openFileBrowser(config) {
   // the page's image cache keys on the URL alone. A per-listing stamp keeps a
   // reused name from showing the old picture.
   let listing = Date.now();
-  let view = 0, controller, timer, selection, more, observer;
+  let first = 0, view = 0, controller, timer, selection, more, observer;
 
   function showSource() {
     for (const [value, el] of Object.entries(sources)) el.setAttribute("aria-pressed", String(value === source));
+    const active = sources[source];
+    if (active && tabs.scrollWidth > tabs.clientWidth)
+      active.scrollIntoView({block:"nearest", inline:"nearest"});
   }
   function showPath() {
     crumbs.replaceChildren();
     const parts = folder ? folder.split("/") : [];
     const go = target => () => { if (target !== folder) { folder = target; load(); } };
-    const rootCrumb = button(sources[source].textContent, go(""), crumbs);
+    const rootCrumb = button(sources[source]?.textContent || "Pinned", go(""), crumbs);
     rootCrumb.disabled = !parts.length;
     parts.forEach((part, index) => {
       make("span", "›", crumbs);
@@ -634,11 +696,12 @@ export function openFileBrowser(config) {
   }
   function switchSource(value) {
     if (value === source) return;
-    source = value; folder = config.folderFor(value);
+    source = value; folder = config.folderFor(value); search.value = "";
     load();
   }
   function countLabel() {
     const noun = config.noun;
+    if (first && total) return `${first + 1}–${offset} of ${total} ${noun}s`;
     return total ? `${offset < total ? `${offset} of ` : ""}${total} ${noun}${total === 1 ? "" : "s"}` : `No ${noun}s here`;
   }
 
@@ -739,26 +802,30 @@ export function openFileBrowser(config) {
     return {el, tile};
   }
 
-  async function load({append = false, forceRefresh = false} = {}) {
+  async function load({append = false, forceRefresh = false, start} = {}) {
     clearTimeout(timer); controller?.abort(); controller = new AbortController();
     observer?.disconnect(); more?.remove(); more = undefined;
-    if (!append) { view++; selection?.abort(); hidePeek(); offset = 0; listing = Date.now(); grid.replaceChildren(); grid.scrollTop = 0; }
+    if (!append) { view++; selection?.abort(); hidePeek(); offset = start ?? 0; listing = Date.now(); grid.replaceChildren(); grid.scrollTop = 0; }
     const ticket = view, signal = controller.signal;
     showSource(); showPath();
     status.textContent = `Loading ${config.noun}s…`;
     const query = new URLSearchParams({type: source, subfolder: folder, q: search.value, offset: String(offset), limit: String(PAGE)});
+    const focus = !append && start == null && !search.value && config.focus?.(source, folder);
+    if (focus) query.set("focus", focus);
     if (forceRefresh) query.set('refresh', '1');
     query.set('sort', sort.value);  // ComfyUI-S
     try {
       const response = await api.fetchApi(config.listURL(query), {signal});
       if (ticket !== view || signal.aborted || !dialog.open) return;
       if (!response.ok) {
+        if (response.status === 404 && pinned(source)) throw new Error("Folder unavailable. Reconnect the drive or choose another folder.");
         if (response.status === 404 && folder) { folder = ''; return load(); }
         throw new Error(`Cannot open this folder (${response.status}). Choose another folder or refresh.`);
       }
       const data = await response.json();
       if (ticket !== view || signal.aborted || !dialog.open) return;
       config.remember(source, folder);
+      if (!append) first = offset = data.offset ?? offset;
       if (offset > 0 && offset >= data.total) return load();
       // Folders stay compact chips in their own row; only image previews scale.
       if (!append && data.directories.length) {
@@ -768,6 +835,9 @@ export function openFileBrowser(config) {
           const el = button("", () => { folder = subfolder; load(); }, row, "sdmlx-folder");
           make("span", "📁", el); make("span", name, el); el.title = name;
         }
+      }
+      if (!append && first) {
+        button("Show previous images", () => load({start:Math.max(0, first - PAGE)}), grid, "sdmlx-action sdmlx-more sdmlx-previous");
       }
       const selected = config.selected();
       for (const item of data.images) {
@@ -782,7 +852,7 @@ export function openFileBrowser(config) {
         el.addEventListener("mouseenter", () => showPeek(el, item));
         el.addEventListener("mouseleave", hidePeek);
         if (reference === selected) el.setAttribute("aria-current", "true");
-        else {
+        else if (!pinned(source)) {
           // The image the node uses cannot be trashed from here.
           const remove = button("✕", () => askTrash(item, wrapper, ticket), wrapper, "sdmlx-trash");
           remove.title = "Move to Trash"; remove.setAttribute("aria-label", `Move ${item.filename} to Trash`);
@@ -797,6 +867,10 @@ export function openFileBrowser(config) {
         thumbnail.alt = item.filename;
         thumbnail.src = api.apiURL(`${imageViewURL(item, true)}&v=${listing}`);
         thumbnail.addEventListener("error", () => { thumbnail.alt = `Preview unavailable: ${item.filename}`; }, {once: true});
+      }
+      if (focus) {
+        const card = grid.querySelector('[aria-current="true"]');
+        if (card) card.scrollIntoView({block:"nearest"});
       }
       total = data.total; offset += data.images.length;
       const folders = data.directories.length;
@@ -817,7 +891,11 @@ export function openFileBrowser(config) {
       if (ticket === view && error.name !== "AbortError") { status.textContent = error.message; page.textContent = ""; }
     }
   }
-  document.body.append(dialog); dialog.showModal(); search.focus(); load(); onOpen?.();
+  document.body.append(dialog); dialog.showModal(); search.focus();
+  if (bridge) updatePins("list");
+  else if (pinned(source)) { source = "input"; folder = config.folderFor(source); }
+  if (!bridge || !pinned(source)) load();
+  onOpen?.();
   return dialog;
 }
 

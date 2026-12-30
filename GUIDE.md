@@ -2,7 +2,7 @@
 
 Run the ComfyUI editor on an Apple Silicon Mac with a local Swift and MLX engine. The app uses the GPU and requires no Python installation.
 
-**0.5.68 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
+**0.5.69 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
 
 ## Installing the beta
 
@@ -127,7 +127,16 @@ After saving a mask, the node uses the edited image. The browser highlights the
 original file in its folder. The arrow buttons step from that file. Selecting
 the original again loads the unedited image.
 
-Switch between **Input** and **Output** at the top. The slider next to the sort menu changes the thumbnail size.
+Switch between **Input** and **Output** at the top. In the Mac app, click **+**
+to pin another folder in both the image and prompt browsers. Each loader
+remembers its subfolder for each tab. The slider changes the thumbnail size.
+
+Pinned folders are read-only in the browser. Files stay where they are. Clicking
+**×** beside a tab unpins it from both browsers and leaves its files untouched.
+The app remembers pins on this Mac. A workflow uses a local folder ID and a
+relative filename for a pinned image. Reconnect an offline drive or pin the same
+folder again to reopen the image. When moving a workflow to another Mac, select
+the image there. Imported prompt text stays in the workflow.
 
 <img src="media/guide-browser.png" width="640" alt="Browse images with Input selected, a subfolder search field and the thumbnail size slider next to Name A–Z.">
 
@@ -146,7 +155,7 @@ regular image moves the original file to the Trash.
 ### Load Prompt
 
 **SDMLX → Utilities → SDMLX Load Prompt** stores up to ten prompts in a workflow.
-Choose a slot and click the folder icon to browse **Input** or **Output**, just as in Load Image.
+Choose a slot and click the folder icon to browse **Input**, **Output** or your pinned folders.
 Pick a `.txt` file or an image with embedded ComfyUI prompts. If the image contains several
 prompts, click the one you want. Here, clicking **Positive** loads the portrait description
 into slot 2 and leaves the rest of the workflow in place.

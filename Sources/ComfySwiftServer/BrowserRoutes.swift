@@ -289,7 +289,7 @@ enum LibraryBrowser {
 
     /// GET /sdmlx/image-browser?type=&subfolder=&q=&offset=&limit=
     static func browse(root: URL, kind: String, sub: String, query: String, offset: Int, limit: Int,
-                       sort: String?, refresh: Bool, menu: Bool) throws -> JSON {
+                       sort: String?, refresh: Bool, menu: Bool, focus: String?) throws -> JSON {
         guard offset >= 0, (1 ... 100).contains(limit), query.count <= 256 else { throw Failure(status: 400, message: "Invalid page size or offset.") }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let result = try ImageListings.shared.list(root: root, folder: sub, needle: needle, sort: sort,
@@ -297,14 +297,19 @@ enum LibraryBrowser {
         let rows = result.files
         // Combo arrows need the ordered paths only. Never prefetch an entire menu.
         if menu { return ["paths": rows] }
-        let upcoming = rows.dropFirst(offset).dropFirst(limit).prefix(limit)
+        // Start near the selection without fetching every preceding gallery page.
+        var start = offset
+        if offset == 0, needle.isEmpty, let focus, let index = rows.firstIndex(of: focus) {
+            start = (index / limit) * limit
+        }
+        let upcoming = rows.dropFirst(start).dropFirst(limit).prefix(limit)
         ThumbnailCache.shared.warm(upcoming.map { root.appending(path: $0) })
-        let page: [JSON] = rows.dropFirst(offset).prefix(limit).map { rel in
+        let page: [JSON] = rows.dropFirst(start).prefix(limit).map { rel in
             ["filename": (rel as NSString).lastPathComponent, "subfolder": (rel as NSString).deletingLastPathComponent,
-             "type": kind, "value": rel + (kind == "output" ? " [output]" : "")]
+             "type": kind, "value": kind.hasPrefix("pin-") ? "@\(kind)/\(rel)" : rel + (kind == "output" ? " [output]" : "")]
         }
         return ["type": kind, "subfolder": sub, "directories": result.directories, "images": page, "total": rows.count,
-                "offset": offset, "limit": limit, "warnings": [String]()]
+                "offset": start, "limit": limit, "warnings": [String]()]
     }
 
     static func imageFile(root: URL, sub: String, name: String) throws -> URL {
@@ -350,12 +355,49 @@ enum LibraryBrowser {
 
     static let promptExtensions: Set<String> = ["png", "webp", "jpg", "jpeg", "txt"]
 
+    // Pinned images appear to Comfy as input images under a virtual folder.
+    // Only browser reads, image loading and cache signatures resolve this prefix.
+    // Upload and deletion routes never map it to an external directory.
+    static func mediaFile(_ env: Environment, root: URL, folder: String = "", name: String) -> URL? {
+        let path = folder.isEmpty ? name : folder + "/" + name
+        if root == env.inputDir, path.hasPrefix("@pin-") {
+            let pieces = path.split(separator: "/", maxSplits: 1)
+            if let first = pieces.first, first.count == 21, first.dropFirst(5).allSatisfy({ $0.isHexDigit }) {
+                guard pieces.count == 2, let dir = BrowserFolders.root(String(first.dropFirst())),
+                      let components = try? parts(String(pieces[1])),
+                      let filename = components.last, imageExtensions.contains((filename as NSString).pathExtension.lowercased())
+                else { return nil }
+                return dir.appending(path: components.joined(separator: "/"))
+            }
+        }
+        guard let parent = safeChild(root, folder) else { return nil }
+        return safeChild(parent, name)
+    }
+
+    static func selectedImage(_ env: Environment, _ value: String) throws -> URL {
+        var name = value, root = env.inputDir
+        for (tag, dir) in [(" [output]", env.outputDir), (" [input]", env.inputDir), (" [temp]", env.tempDir)]
+        where name.hasSuffix(tag) {
+            name = String(name.dropLast(tag.count))
+            root = dir
+            break
+        }
+        guard !name.isEmpty else { throw NodeError("Select an image in the Load Image node.") }
+        guard let url = mediaFile(env, root: root, name: name), FileManager.default.fileExists(atPath: url.path) else {
+            if name.hasPrefix("@pin-") { throw NodeError("Image unavailable. Reconnect the drive or pin the original folder again.") }
+            throw NodeError("Image not found: \(name)")
+        }
+        return url
+    }
+
     static func promptRoot(_ env: Environment, _ library: String) throws -> URL {
         switch library {
         case "prompts": return env.inputDir.appending(path: "prompts") // Legacy clients only.
         case "input": return env.inputDir
         case "output": return env.outputDir
-        default: throw Failure(status: 400, message: "Invalid library.")
+        default:
+            guard let root = BrowserFolders.root(library) else { throw Failure(status: 400, message: "Invalid library.") }
+            return root
         }
     }
     static func parts(_ path: String) throws -> [String] {
@@ -389,7 +431,7 @@ enum LibraryBrowser {
         let offset = Int(q["offset"] ?? "0") ?? 0
         guard offset >= 0 else { throw Failure(status: 400, message: "Invalid page size or offset.") }
         let dir = folder.isEmpty ? root : root.appending(path: folder.joined(separator: "/"))
-        if folder.isEmpty && !FileManager.default.fileExists(atPath: root.path) {
+        if folder.isEmpty && !library.hasPrefix("pin-") && !FileManager.default.fileExists(atPath: root.path) {
             return q["view"] == "gallery" ? ["directories": [String](), "images": [JSON](), "total": 0, "warnings": [String]()] : ["items": [JSON](), "next": NSNull()]
         }
         guard FileManager.default.fileExists(atPath: dir.path) else { throw Failure(status: 404, message: "Prompt file or folder no longer exists.") }
@@ -407,7 +449,7 @@ enum LibraryBrowser {
                 let parent = (rel as NSString).deletingLastPathComponent, name = (rel as NSString).lastPathComponent
                 var item: JSON = ["filename": name, "path": rel,
                                   "subfolder": library == "prompts" ? ["prompts", parent].filter { !$0.isEmpty }.joined(separator: "/") : parent,
-                                  "type": library == "output" ? "output" : "input"]
+                                  "type": library == "prompts" ? "input" : library]
                 if name.lowercased().hasSuffix(".txt") { item["preview"] = preview(root.appending(path: rel)) ?? "" }
                 return item
             }

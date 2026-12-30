@@ -9,7 +9,8 @@ mkdir -p .xcbuild
 [ -d .xcbuild/SourcePackages/checkouts/mlx-swift ] || xcodebuild -resolvePackageDependencies -scheme ComfyUI-S-Package \
   -derivedDataPath .xcbuild -skipPackagePluginValidation > /dev/null 2>&1
 python3 patches/apply.py
-xcodebuild -scheme ComfyUI-S-Package -configuration Release -destination 'platform=macOS,arch=arm64' \
+# The package scheme also contains tests. Keep coverage counters out of the shipped binaries.
+xcodebuild -scheme ComfyUI-S-Package -configuration Release ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .xcbuild -skipPackagePluginValidation -skipMacroValidation build "$@" > $LOG 2>&1 || true
 grep -E "error:|BUILD (SUCCEEDED|FAILED)" $LOG | grep -v "/.xcbuild/SourcePackages/" | head -40 || true
 grep -q "BUILD SUCCEEDED" $LOG

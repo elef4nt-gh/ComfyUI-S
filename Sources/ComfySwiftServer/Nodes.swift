@@ -648,18 +648,7 @@ func makeNodes(env: Environment) -> [String: NodeDef] {
         outputs: ["IMAGE", "MASK"], outputNames: ["IMAGE", "MASK"],
         looseCombos: ["image"],
         run: { inputs, _ in
-            var name = inputs["image"] as? String ?? ""
-            var root = env.inputDir
-            // ComfyUI annotated names: "file.png [output]"
-            for (tag, dir) in [(" [output]", env.outputDir), (" [input]", env.inputDir), (" [temp]", env.tempDir)]
-            where name.hasSuffix(tag) {
-                name = String(name.dropLast(tag.count))
-                root = dir
-            }
-            guard !name.isEmpty else { throw NodeError("Select an image in the Load Image node.") }
-            guard let url = safeChild(root, name), FileManager.default.fileExists(atPath: url.path) else {
-                throw NodeError("Image not found: \(name)")
-            }
+            let url = try LibraryBrowser.selectedImage(env, inputs["image"] as? String ?? "")
             let (img, mask) = try SDXLImages.load(url: url)
             return NodeResult(outputs: [.images(img), .mask(mask)])
         }))

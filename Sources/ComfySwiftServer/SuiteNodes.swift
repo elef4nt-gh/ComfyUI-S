@@ -106,13 +106,7 @@ func suiteHelperNodes(env: Environment) -> [NodeDef] {
     /// Loads an input image (annotated names like ComfyUI) and scales it like SDMLX_LoadImageAdvanced.
     func loadScaled(_ inputs: [String: Any], mode: String, megapixels: Double, maxSide: Int, allowUpscale: Bool,
                     width: Int, height: Int, scaleBy: Double, multiple: Int) throws -> NodeResult {
-        var name = inputs["image"] as? String ?? ""
-        var root = env.inputDir
-        for (tag, dir) in [(" [output]", env.outputDir), (" [input]", env.inputDir), (" [temp]", env.tempDir)] where name.hasSuffix(tag) {
-            name = String(name.dropLast(tag.count)); root = dir
-        }
-        guard !name.isEmpty else { throw NodeError("Select an image in the Load Image node.") }
-        guard let url = safeChild(root, name), FileManager.default.fileExists(atPath: url.path) else { throw NodeError("Image not found: \(name)") }
+        let url = try LibraryBrowser.selectedImage(env, inputs["image"] as? String ?? "")
         let (img, mask) = try SDXLImages.load(url: url)
         let ow = img.width, oh = img.height
         func align(_ v: Double) -> Int {

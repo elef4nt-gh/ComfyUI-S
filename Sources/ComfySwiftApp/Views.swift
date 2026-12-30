@@ -357,6 +357,10 @@ struct WebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let local = ["127.0.0.1", "localhost"].contains(url.host() ?? "")
+        if local {
+            config.userContentController.addScriptMessageHandler(BrowserFolderPicker(origin: url),
+                contentWorld: .page, name: "comfyBrowserFolders")
+        }
         // Local editor: browser storage only in memory (see WebSession); Comfy Cloud keeps its sign-in on disk.
         config.websiteDataStore = local ? WebSession.store : .default()
         // Open tabs and their unsaved state live in localStorage, which is not kept on disk. The editor extension

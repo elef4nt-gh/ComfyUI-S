@@ -4,7 +4,7 @@
 
 ComfyUI's node editor in a native Mac app, with an engine written in Swift.
 
-**0.5.68 · Beta** | [Install](#installing-the-beta) | [Performance](#performance) | [Nodes](NODES.md) | [User guide](GUIDE.md) | [Release notes](RELEASE_NOTES.md)
+**0.5.69 · Beta** | [Install](#installing-the-beta) | [Performance](#performance) | [Nodes](NODES.md) | [User guide](GUIDE.md) | [Release notes](RELEASE_NOTES.md)
 
 ![The ComfyUI-S editor showing an SDXL workflow and its finished illustration of a yellow tram in Lisbon](media/lisbon.png)
 
