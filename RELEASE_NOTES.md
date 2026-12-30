@@ -1,8 +1,14 @@
-# ComfyUI-S 0.5.67 · Beta
+# ComfyUI-S 0.5.68 · Beta
 
 30 December 2026 · Apple Silicon · macOS 14 or later
 
 Use the [installation guide](GUIDE.md#installing-the-beta) to verify the disk image and install the app. Quit the previous version before replacing it. Keep a backup of your workflows. The app uses an ad hoc signature and has no automatic update feed in this build.
+
+## Changes in 0.5.68
+
+- SDMLX Load Image Scale combines the megapixel value and the Scale to MP switch in one row when space permits. Turning scaling off preserves the value.
+- All three image loaders remember the original image and folder after a mask edit. The workflow still uses the saved composite.
+- Thanks to @avianto for [PR #1](https://github.com/elef4nt-gh/ComfyUI-S/pull/1), including fixes for workflow renames, download resumption, reconnects, model file handling and audio export.
 
 ## Changes in 0.5.67
 

@@ -2,7 +2,7 @@
 
 Run the ComfyUI editor on an Apple Silicon Mac with a local Swift and MLX engine. The app uses the GPU and requires no Python installation.
 
-**0.5.67 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
+**0.5.68 · Beta** · [Release notes](RELEASE_NOTES.md) · [Install](#installing-the-beta) · [Templates](#images-in-templates) · [Image browser](#linked-image-folders) · [Load Prompt](#load-prompt) · [Mask Editor](#painting-and-erasing) · [Model folders](#how-templates-find-models) · [Privacy](#app-data-and-privacy) · [Licenses](#license)
 
 ## Installing the beta
 
@@ -118,6 +118,14 @@ The local server accepts connections only from this Mac. This beta has no automa
 load the selected image directly when you open a workflow. Opening a menu
 or the browser lists the current folder. Search includes its subfolders.
 In folders with more than 500 images the menu opens the browser directly.
+
+In **SDMLX Load Image Scale**, turn **Scale to MP** off to use the original size.
+The number stays available for the next time you turn scaling on. Narrow nodes
+show the separate **Original size** option.
+
+After saving a mask, the node uses the edited image. The browser highlights the
+original file in its folder. The arrow buttons step from that file. Selecting
+the original again loads the unedited image.
 
 Switch between **Input** and **Output** at the top. The slider next to the sort menu changes the thumbnail size.
 

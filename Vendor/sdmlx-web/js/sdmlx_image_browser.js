@@ -22,12 +22,31 @@ function validFolder(type, subfolder) {
   try { imageReference({type, subfolder, filename: 'folder-check.png'}); return true; } catch { return false; }
 }
 
+// The editor replaces the widget value with a composite. Keep the source
+// separately for navigation, never substitute it when serializing the prompt.
+const ORIGIN = 'sdmlx_image_browser_original';
+export function browserSelection(node) {
+  const value = node.widgets?.find(w => w.name === 'image')?.value;
+  const anchor = node.properties?.[ORIGIN];
+  return anchor && anchor.edit === value && referenceLocation(anchor.source) ? anchor.source : value;
+}
+
+export function rememberMaskSource(node, edit, previous) {
+  if (!TARGETS.has(node.comfyClass || node.type)) return;
+  const anchor = node.properties?.[ORIGIN];
+  const source = anchor?.edit === previous ? anchor?.source : previous;
+  const location = referenceLocation(source);
+  if (!location || /^(?:clipspace\/)?clipspace-(?:painted-masked|painted|paint|mask)-\d+/.test(source)) return;
+  rememberImageFolder(node, location);
+  node.properties[ORIGIN] = {source, edit};
+}
+
 export function imageFolder(node) {
   const saved = node.properties?.[LOCATION];
   if (saved && ['input', 'output'].includes(saved.type) && validFolder(saved.type, saved[saved.type])) {
     return {type: saved.type, subfolder: saved[saved.type]};
   }
-  return referenceLocation(node.widgets?.find(w => w.name === 'image')?.value)
+  return referenceLocation(browserSelection(node))
     || {type: 'input', subfolder: ''};
 }
 
@@ -55,7 +74,13 @@ export function installFolderOptions(node) {
   widget[FOLDER_OPTIONS] = true;
   const callback = widget.callback;
   widget.callback = function(value, ...args) {
-    rememberImageFolder(node, referenceLocation(value));
+    const anchor = node.properties?.[ORIGIN];
+    // Comfy can call back with the bare name even after the setter has
+    // resolved the clipspace subfolder.
+    if (!anchor || anchor.edit !== widget.value) {
+      if (anchor) delete node.properties[ORIGIN];
+      rememberImageFolder(node, referenceLocation(value));
+    }
     return callback?.call(this, value, ...args);
   };
   if (typeof widget.onClick === 'function') {
@@ -144,6 +169,7 @@ export function resolveImageDropdown(target) {
 const MENU_STYLE_ID = "sdmlx-image-menu-style";
 const MENU_STYLE = `
   .litecontextmenu .litemenu-entry.sdmlx-menu-entry { display: flex; align-items: center; gap: 8px; }
+  .litecontextmenu .sdmlx-menu-entry[aria-current="true"]::after { content: "✓"; margin-left: auto; }
   .litecontextmenu .sdmlx-menu-thumb { width: 36px; height: 36px; flex: none; object-fit: cover;
     border-radius: 4px; background: #181818; }
 `;
@@ -210,7 +236,7 @@ export async function openImageDropdown(node, event, button, step = 0) {
       } catch (error) { console.warn('SDMLX image selection:', error); }
     }
     if (step) {
-      const index = values.indexOf(value);
+      const index = values.indexOf(browserSelection(node));
       return choose(values[index < 0 ? 0 : index + step]);
     }
     const rect = button?.getBoundingClientRect();
@@ -222,6 +248,10 @@ export async function openImageDropdown(node, event, button, step = 0) {
       scale: Math.max(1, app.canvas?.ds?.scale ?? 1), callback: choose,
     });
     decorateImageMenu(menu?.root, values);
+    const selected = browserSelection(node);
+    for (const entry of menu?.root?.querySelectorAll?.(".sdmlx-menu-entry") ?? []) {
+      if (entry.dataset.value === selected) entry.setAttribute("aria-current", "true");
+    }
   } catch (error) {
     console.warn('SDMLX image folder:', error);
     if (current()) openImageBrowser(node);
@@ -437,7 +467,7 @@ export function openImageBrowser(node) {
       return validFolder(type, saved) ? saved : '';
     },
     remember: (type, subfolder) => rememberImageFolder(node, {type, subfolder}),
-    selected: () => widget?.value,
+    selected: () => browserSelection(node),
     listURL: query => `/sdmlx/image-browser?${query}`,
     setupHeader({dialog, action}) {
       if (upload) action("Upload image…", () => {

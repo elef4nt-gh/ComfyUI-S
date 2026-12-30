@@ -1,3 +1,4 @@
+import { rememberMaskSource } from "./sdmlx_image_browser.js";
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
@@ -105,8 +106,11 @@ function installMaskEditorWidgetGuard(node) {
       const selected = maskEditorWidgetReference(nextValue);
       const uploaded = selected && uploadedReferences.get(`${selected.type}/${selected.filename}`);
       const corrected = canonicalMaskEditorWidgetValue(nextValue, uploaded ? [uploaded] : node.images);
+      // Nodes 2 updates its reactive store before this setter runs. The last
+      // value seen here is still the actual source, including its library.
+      if (uploaded && corrected !== nextValue) rememberMaskSource(node, corrected, currentValue);
       if (descriptor?.set) descriptor.set.call(this, corrected);
-      else currentValue = corrected;
+      currentValue = corrected;
       if (corrected !== nextValue) {
         queueMicrotask(() =>
           syncMaskEditorNodeReference(node, widget, nextValue, corrected)
