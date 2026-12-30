@@ -26,7 +26,9 @@ for (const vue of [false, true]) {
     const sw=document.querySelector('.cs-scale-switch')
     const inc=document.querySelector('[data-widget-name=scale_to_mp] [data-testid=increment]')
     const b=sw.getBoundingClientRect(), a=inc.getBoundingClientRect()
-    check(b.width>0 && a.right<b.left && Math.abs(a.top-b.top)<5,'Scale layout')
+    const imageRow=document.querySelector('[data-widget-name="image"]').getBoundingClientRect()
+    check(b.width>0 && a.right<b.left && Math.abs(a.top+a.bottom-b.top-b.bottom)<1,'Scale row alignment')
+    check(Math.abs(imageRow.right-b.right-2)<0.5,'Scale switch right inset')
     check(sw.getAttribute('aria-checked')==='true','MP switch starts off')
     sw.click()
   } else {

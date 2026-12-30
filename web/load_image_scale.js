@@ -76,7 +76,7 @@ const style = `
     }
     .lg-node-widgets > div:has(> [data-widget-name="scale_to_mp"] [role=spinbutton]) + div:has(.cs-scale-switch) {
       & [data-testid="widget-layout-field-label"] + div { grid-column:2 }
-      & .cs-scale-switch { display:flex; align-self:center }
+      & .cs-scale-switch { display:flex; align-self:center; translate:-6px 2px }
       & button:has(+ .cs-scale-switch), & [data-testid="widget-layout-field-label"] { display:none }
     }
 
