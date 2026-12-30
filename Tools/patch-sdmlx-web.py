@@ -21,13 +21,13 @@ patches = [
     ("js/sdmlx_ltx2_size.js", "[720, 1080, 1440].map(", "[480, 720, 1080, 1440].map("),
     # Speed patch presets: the app's own web/speed_patch_presets.js handles every family and node (preset, nothing
     # locked). The Suite's Qwen/MOSS preset hook and its steps lock are switched off, so only one mechanism runs.
-    ("js/sdmlx_ksampler.js",
-     'const SPEED_PRESET_NODES = new Set(["SDMLX_KSampler", "SDMLX_InpaintDetailer"]);',
-     'const SPEED_PRESET_NODES = new Set([]);  // ComfyUI-S: presets come from web/speed_patch_presets.js'),
-    # same for the installed Suite 0.2 (its hook is called hasQwen21Presets)
-    ("js/sdmlx_ksampler.js",
-     'const hasQwen21Presets = node => QWEN21_PRESET_NODES.has(node?.comfyClass || node?.type);',
-     'const hasQwen21Presets = node => false;  // ComfyUI-S: presets come from web/speed_patch_presets.js'),
+    # Supports both older Suite (SPEED_PRESET_NODES) and Suite 0.2 (hasQwen21Presets).
+    ("js/sdmlx_ksampler.js", [
+        ('const SPEED_PRESET_NODES = new Set(["SDMLX_KSampler", "SDMLX_InpaintDetailer"]);',
+         'const SPEED_PRESET_NODES = new Set([]);  // ComfyUI-S: presets come from web/speed_patch_presets.js'),
+        ('const hasQwen21Presets = node => QWEN21_PRESET_NODES.has(node?.comfyClass || node?.type);',
+         'const hasQwen21Presets = node => false;  // ComfyUI-S: presets come from web/speed_patch_presets.js'),
+    ]),
     # Image and prompt browser: sort menu (name A-Z / Z-A, newest / oldest first), remembered in the browser; the server
     # sorts (parameter sort). The image combo list of Load Image uses the same order.
     ("js/sdmlx_image_browser.js",
@@ -60,11 +60,25 @@ patches = [
      "  .sdmlx-image-browser .sdmlx-sort { padding: 6px 8px; border-radius: 8px; cursor: pointer; }\n"
      "  .sdmlx-image-browser .sdmlx-size { display: flex;"),
 ]
-for rel, old, new in patches:
+failed = False
+for entry in patches:
+    rel = entry[0]
+    alternatives = entry[1] if len(entry) == 2 else [(entry[1], entry[2])]
     p = os.path.join(root, rel)
-    if not os.path.exists(p): continue
+    if not os.path.exists(p):
+        print(f"patch-sdmlx-web: missing file {rel}", file=sys.stderr)
+        failed = True
+        continue
     s = open(p, encoding="utf-8").read()
-    if new in s: continue
-    if s.count(old) != 1: print(f"patch-sdmlx-web: {rel} changed, patch skipped"); continue
+    if any(new in s for _, new in alternatives):
+        continue
+    matched = [(old, new) for old, new in alternatives if s.count(old) == 1]
+    if not matched:
+        print(f"patch-sdmlx-web: {rel} changed, patch did not match", file=sys.stderr)
+        failed = True
+        continue
+    old, new = matched[0]
     open(p, "w", encoding="utf-8").write(s.replace(old, new))
     print(f"patch-sdmlx-web: {rel}")
+if failed:
+    sys.exit(1)

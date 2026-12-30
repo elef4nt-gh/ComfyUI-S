@@ -278,7 +278,7 @@ public enum AneLinearCache {
     // Allow A/B tests against per-layer buffers. Krea and FLUX require sharing.
     static let shareBuffers = ProcessInfo.processInfo.environment["COMFYSWIFT_ANE_SHARED_BUFFERS"] != "0"
 
-    public static func clear() { standard.entries = [:]; groups = [:]; AneModelCache.shared.clear() }
+    public static func clear() { standard.entries = [:]; standard.failed = false; groups = [:]; AneModelCache.shared.clear() }
 }
 
 /// Krea and FLUX own their projections. Unloading the transformer also releases the ANE
@@ -320,7 +320,7 @@ final class AneProjectionCache {
     var weightBytes: Int {
         entries.values.reduce(0) { total, entry in
             let a = entry.split.ane
-            return total + a.n * a.k
+            return total + a.n * a.k * (a.mode == .h ? 2 : 1)
         }
     }
 

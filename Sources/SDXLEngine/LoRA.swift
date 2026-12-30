@@ -190,11 +190,11 @@ extension SDXLModel {
         }
     }
 
-    private func module(_ c: LoRAComponent) -> Module {
+    private func module(_ c: LoRAComponent) throws -> Module {
         switch c {
         case .unet: return unet
-        case .clipL: return clipL
-        case .clipG: return clipG
+        case .clipL: return try clipL
+        case .clipG: return try clipG
         }
     }
 
@@ -236,7 +236,7 @@ extension SDXLModel {
 
         // 2. Sum all deltas per parameter (fp32)
         var current: [LoRAComponent: [String: MLXArray]] = [:]
-        for c in components { current[c] = Dictionary(uniqueKeysWithValues: module(c).parameters().flattened()) }
+        for c in components { current[c] = Dictionary(uniqueKeysWithValues: try module(c).parameters().flattened()) }
         var deltas: [LoRAComponent: [String: MLXArray]] = [:]
         var unmatched = 0, matched = 0
         var mismatchedFiles: [String] = []

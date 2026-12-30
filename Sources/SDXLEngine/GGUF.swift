@@ -171,9 +171,15 @@ public struct GGUFFile {
             pos += MemoryLayout<T>.size
             return T(littleEndian: v)
         }
+        func readInt() throws -> Int {
+            guard let v = Int(exactly: try read(UInt64.self)) else {
+                throw SDXLError.unsupported("GGUF: integer overflow")
+            }
+            return v
+        }
         func readString() throws -> String {
-            let n = Int(try read(UInt64.self))
-            guard pos + n <= data.count else { throw SDXLError.unsupported("GGUF: kaputter Text") }
+            let n = try readInt()
+            guard n >= 0, n <= data.count - pos else { throw SDXLError.unsupported("GGUF: kaputter Text") }
             let s = String(decoding: data[data.startIndex + pos ..< data.startIndex + pos + n], as: UTF8.self)
             pos += n
             return s
@@ -190,12 +196,12 @@ public struct GGUFFile {
             case 7: return try read(UInt8.self) != 0
             case 8: return try readString()
             case 9:
-                let t = try read(UInt32.self), n = Int(try read(UInt64.self))
+                let t = try read(UInt32.self), n = try readInt()
                 var arr: [Any] = []
                 arr.reserveCapacity(min(n, 1 << 20))
                 for _ in 0 ..< n { arr.append(try readValue(t)) }
                 return arr
-            case 10: return Int(try read(UInt64.self))
+            case 10: return try readInt()
             case 11: return Int(try read(Int64.self))
             case 12: return Double(bitPattern: try read(UInt64.self))
             default: throw SDXLError.unsupported("GGUF: unknown metadata type \(type)")
@@ -204,7 +210,7 @@ public struct GGUFFile {
         guard try read(UInt32.self) == 0x4655_4747 else { throw SDXLError.unsupported("Invalid GGUF file: \(url.lastPathComponent)") }
         let version = try read(UInt32.self)
         guard version >= 2 else { throw SDXLError.unsupported("Unsupported GGUF version \(version)") }
-        let tensorCount = Int(try read(UInt64.self)), kvCount = Int(try read(UInt64.self))
+        let tensorCount = try readInt(), kvCount = try readInt()
         var meta: [String: Any] = [:]
         for _ in 0 ..< kvCount {
             let key = try readString()
@@ -215,15 +221,16 @@ public struct GGUFFile {
             let name = try readString()
             let nd = Int(try read(UInt32.self))
             var ne: [Int] = []
-            for _ in 0 ..< nd { ne.append(Int(try read(UInt64.self))) }
+            for _ in 0 ..< nd { ne.append(try readInt()) }
             let raw = try read(UInt32.self)
-            let offset = Int(try read(UInt64.self))
+            let offset = try readInt()
             guard let t = GGMLType(rawValue: raw) else {
                 throw SDXLError.unsupported("GGUF: unsupported tensor format \(raw) for \(name)")
             }
             infos[name] = (t, Array(ne.reversed()), offset)  // GGUF lists the innermost dimension first
         }
         let align = (meta["general.alignment"] as? Int) ?? 32
+        guard align > 0 else { throw SDXLError.unsupported("GGUF: invalid alignment") }
         self.data = data
         dataStart = (pos + align - 1) / align * align
         metadata = meta
@@ -253,8 +260,19 @@ public struct GGUFFile {
         guard let (el, by) = Self.blockInfo(info.type) else {
             throw SDXLError.unsupported("GGUF: unsupported format \(info.type) for \(name)")
         }
-        let count = info.shape.reduce(1, *)
-        let size = count / el * by
+        var count = 1
+        for d in info.shape {
+            guard d >= 0 else { throw SDXLError.unsupported("GGUF: invalid tensor shape for \(name)") }
+            let (next, overflow) = count.multipliedReportingOverflow(by: d)
+            guard !overflow else { throw SDXLError.unsupported("GGUF: tensor size overflow for \(name)") }
+            count = next
+        }
+        guard count % el == 0 else { throw SDXLError.unsupported("GGUF: misaligned tensor size for \(name)") }
+        let (size, sizeOverflow) = (count / el).multipliedReportingOverflow(by: by)
+        guard !sizeOverflow, info.offset >= 0, dataStart <= data.count, info.offset <= data.count - dataStart,
+              size <= data.count - dataStart - info.offset else {
+            throw SDXLError.unsupported("GGUF: tensor out of bounds for \(name)")
+        }
         let start = data.startIndex + dataStart + info.offset
         return (data[start ..< start + size], info.type, info.shape)
     }
@@ -282,8 +300,9 @@ public struct GGUFFile {
                 let table = MLXArray(Self.iq4nlValues) + 128
                 u = table.take(concatenated([lo, hi], axis: 1).asType(.int32), axis: 0).asType(.uint8)
             }
-            let rows = shape.dropLast().reduce(1, *), cols = shape.last!
-            if keepQuantized && shape.count == 2 {
+            guard let cols = shape.last else { throw SDXLError.unsupported("GGUF: invalid quantized shape") }
+            let rows = shape.dropLast().reduce(1, *)
+            if keepQuantized && shape.count == 2 && cols % 32 == 0 {
                 let packed = u.reshaped(rows, cols).view(dtype: .uint32)
                 let scales = d.reshaped(rows, cols / 32)
                 let q = StoredWeight.quantized(packed: packed, scales: scales.asType(.float16), biases: (scales * -128).asType(.float16),

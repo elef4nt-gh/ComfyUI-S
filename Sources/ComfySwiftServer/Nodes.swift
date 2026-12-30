@@ -620,7 +620,7 @@ func makeNodes(env: Environment) -> [String: NodeDef] {
             if case .ltxClip(let gemma)? = inputs["mlx_clip"] as? Value { return NodeResult(outputs: [.ltxText(stringInput(inputs, "text") ?? "", gemma: gemma)]) }
             let clip = try modelInput(inputs, "mlx_clip")
             try clip.model.applyLoRAs(unet: nil, clip: clip.clipLoRAs)
-            return NodeResult(outputs: [.conditioning(clip.model.encode(inputs["text"] as? String ?? "", clipLayer: clip.clipLayer))])
+            return NodeResult(outputs: [.conditioning(try clip.model.encode(inputs["text"] as? String ?? "", clipLayer: clip.clipLayer))])
         }))
 
     // MARK: Latents and images

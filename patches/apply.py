@@ -29,8 +29,8 @@ new = '''        // ComfyUI-Swift patch: attention_nax_dsplit has no BV template
 if "ComfyUI-Swift patch: attention_nax_dsplit" in s:
     sys.exit(0)
 if old not in s:
-    print("patches/apply.py: mlx jit_kernels.cpp changed upstream, patch not applied (check if still needed)")
-    sys.exit(0)
+    print("patches/apply.py: mlx jit_kernels.cpp changed upstream, patch not applied (check if still needed)", file=sys.stderr)
+    sys.exit(1)
 os.chmod(p, os.stat(p).st_mode | stat.S_IWUSR)
 open(p, "w").write(s.replace(old, new))
 print("patches/apply.py: mlx attention_nax_dsplit fix applied")

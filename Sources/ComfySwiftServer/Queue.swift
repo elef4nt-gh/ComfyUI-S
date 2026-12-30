@@ -78,7 +78,7 @@ final class PromptQueue: @unchecked Sendable {
             if let h = history.first(where: { $0.id == id }) { out[id] = h.entry }
             return out
         }
-        let items = maxItems.map { Array(history.suffix($0)) } ?? history
+        let items = maxItems.map { Array(history.suffix(max(0, $0))) } ?? history
         for h in items { out[h.id] = h.entry }
         return out
     }

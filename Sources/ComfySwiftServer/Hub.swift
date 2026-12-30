@@ -10,29 +10,41 @@ enum WSOut: Sendable {
 
 final class Hub: @unchecked Sendable {
     private let lock = NSLock()
-    private var clients: [String: AsyncStream<WSOut>.Continuation] = [:]
+    private var clients: [String: (token: UUID, continuation: AsyncStream<WSOut>.Continuation)] = [:]
+    private let logCapture: LogCapture
 
-    func register(_ id: String) -> AsyncStream<WSOut> {
-        let (stream, cont) = AsyncStream<WSOut>.makeStream(bufferingPolicy: .bufferingNewest(500))
-        lock.lock()
-        clients[id]?.finish()
-        clients[id] = cont
-        lock.unlock()
-        return stream
+    init(logCapture: LogCapture = .shared) {
+        self.logCapture = logCapture
     }
 
-    func unregister(_ id: String) {
+    func register(_ id: String) -> (stream: AsyncStream<WSOut>, token: UUID) {
+        let (stream, cont) = AsyncStream<WSOut>.makeStream(bufferingPolicy: .bufferingNewest(500))
+        let token = UUID()
         lock.lock()
-        clients.removeValue(forKey: id)?.finish()
+        clients[id]?.continuation.finish()
+        clients[id] = (token, cont)
         lock.unlock()
+        return (stream, token)
+    }
+
+    /// A reconnect with the same clientId can register before the old socket closes: only the connection that
+    /// registered last may remove the client and its log subscription.
+    func unregister(_ id: String, token: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard clients[id]?.token == token else { return }
+        clients.removeValue(forKey: id)?.continuation.finish()
+        // Under the lock so a reconnect cannot register between removal and unsubscribe. Deadlock-safe:
+        // LogCapture.append releases its lock before calling deliver, and subscribe never calls into Hub.
+        logCapture.subscribe(id, false)
     }
 
     private func deliver(_ msg: WSOut, to: String?) {
         lock.lock()
         if let to {
-            clients[to]?.yield(msg)
+            clients[to]?.continuation.yield(msg)
         } else {
-            for c in clients.values { c.yield(msg) }
+            for c in clients.values { c.continuation.yield(msg) }
         }
         lock.unlock()
     }

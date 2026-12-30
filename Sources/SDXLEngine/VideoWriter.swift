@@ -83,23 +83,31 @@ public enum VideoWriter {
             var asbd = AudioStreamBasicDescription(mSampleRate: Float64(video.sampleRate), mFormatID: kAudioFormatLinearPCM,
                                                    mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: UInt32(4 * ch),
                                                    mFramesPerPacket: 1, mBytesPerFrame: UInt32(4 * ch), mChannelsPerFrame: UInt32(ch), mBitsPerChannel: 32, mReserved: 0)
-            CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil,
-                                           formatDescriptionOut: &fmt)
+            let formatStatus = CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                                              extensions: nil, formatDescriptionOut: &fmt)
+            guard formatStatus == noErr, fmt != nil else { throw SDXLError.unsupported("Video writer: audio format failed (\(formatStatus))") }
         }
-        func appendAudio(_ start: Int, _ count: Int) {
-            guard let aIn, let fmt else { return }
+        func appendAudio(_ start: Int, _ count: Int) throws {
+            guard count > 0 else { return }
+            guard let aIn, let fmt, ch > 0 else { throw SDXLError.unsupported("Video writer: audio track not set up") }
             var block: CMBlockBuffer?
             let bytes = count * ch * 4
-            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
-                                               offsetToData: 0, dataLength: bytes, flags: 0, blockBufferOut: &block)
-            inter.withUnsafeBytes { raw in
-                _ = CMBlockBufferReplaceDataBytes(with: raw.baseAddress! + start * ch * 4, blockBuffer: block!, offsetIntoDestination: 0, dataLength: bytes)
+            let status = CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+                                                            offsetToData: 0, dataLength: bytes, flags: 0, blockBufferOut: &block)
+            guard status == kCMBlockBufferNoErr, let block else { throw SDXLError.unsupported("Video writer: audio buffer failed (\(status))") }
+            let copied: Bool = inter.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return false }
+                let offset = start * ch * 4
+                guard offset >= 0, bytes <= raw.count - offset else { return false }
+                return CMBlockBufferReplaceDataBytes(with: base + offset, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == kCMBlockBufferNoErr
             }
+            guard copied else { throw SDXLError.unsupported("Video writer: audio copy failed") }
             var sb: CMSampleBuffer?
-            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block!, formatDescription: fmt, sampleCount: count,
+            let sampleStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: fmt, sampleCount: count,
                                                                  presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: CMTimeScale(video.sampleRate)),
                                                                  packetDescriptions: nil, sampleBufferOut: &sb)
-            if let sb { aIn.append(sb) }
+            guard sampleStatus == noErr, let sb else { throw SDXLError.unsupported("Video writer: audio sample buffer failed (\(sampleStatus))") }
+            guard aIn.append(sb) else { throw SDXLError.unsupported("Video writer: \(writer.error?.localizedDescription ?? "failed to append audio")") }
         }
         var frame = 0, sample = 0
         let chunk = 4800  // 0.1 s
@@ -112,9 +120,12 @@ public enum VideoWriter {
                 try appendFrame(frame); frame += 1
                 if frame == f { vIn.markAsFinished() }
             } else if audioReady, let aIn {
-                let c = min(chunk, n - sample); appendAudio(sample, c); sample += c
+                let c = min(chunk, n - sample); try appendAudio(sample, c); sample += c
                 if sample >= n { aIn.markAsFinished() }
             } else {
+                guard writer.status == .writing else {
+                    throw SDXLError.unsupported("Video writer: \(writer.error?.localizedDescription ?? "Status \(writer.status.rawValue)")")
+                }
                 Thread.sleep(forTimeInterval: 0.002)
             }
         }

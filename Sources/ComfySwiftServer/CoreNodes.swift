@@ -95,7 +95,7 @@ func coreNodes(env: Environment, loras: [String], llmFolders: Environment.QwenFo
         if let te = flowClipInput(inputs, "clip") { return NodeResult(outputs: [try flowEncode(te, text)]) }
         let clip = try modelInput(inputs, "clip")
         try clip.model.applyLoRAs(unet: nil, clip: clip.clipLoRAs)
-        return NodeResult(outputs: [.conditioning(clip.model.encode(text, clipLayer: clip.clipLayer))])
+        return NodeResult(outputs: [.conditioning(try clip.model.encode(text, clipLayer: clip.clipLayer))])
     }
     add("ConditioningZeroOut", required: ["conditioning"]) { inputs, _ in
         switch inputs["conditioning"] as? Value {

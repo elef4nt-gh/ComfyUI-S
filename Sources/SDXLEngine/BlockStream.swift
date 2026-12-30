@@ -99,14 +99,32 @@ public final class BlockStream {
             guard got == length, let obj = try JSONSerialization.jsonObject(with: head) as? [String: Any] else {
                 throw SDXLError.unsupported("Corrupt safetensors file: \(url.lastPathComponent)")
             }
+            let payload = Int(size.st_size) - 8 - length
             var all: [String: Entry] = [:]
             for (k, v) in obj {
                 guard let d = v as? [String: Any], let t = d["dtype"] as? String, let s = d["shape"] as? [Int],
                       let o = d["data_offsets"] as? [Int], o.count == 2 else { continue }
-                guard o[0] >= 0, o[1] >= o[0], o[1] <= Int(size.st_size) - 8 - length else {
+                guard o[0] >= 0, o[1] >= o[0], o[1] <= payload else {
                     throw SDXLError.unsupported("Incomplete file: \(url.lastPathComponent)")
                 }
-                all[k] = Entry(dtype: t, shape: s, offset: 8 + length + o[0], length: o[1] - o[0])
+                let entryLength = o[1] - o[0]
+                if let width = Self.dtypeWidth(t) {
+                    var expected = width
+                    for dim in s {
+                        guard dim >= 0 else {
+                            throw SDXLError.unsupported("Invalid tensor size in \(url.lastPathComponent): \(k)")
+                        }
+                        let (next, overflow) = expected.multipliedReportingOverflow(by: dim)
+                        guard !overflow, next <= entryLength else {
+                            throw SDXLError.unsupported("Invalid tensor size in \(url.lastPathComponent): \(k)")
+                        }
+                        expected = next
+                    }
+                    guard expected == entryLength else {
+                        throw SDXLError.unsupported("Invalid tensor size in \(url.lastPathComponent): \(k)")
+                    }
+                }
+                all[k] = Entry(dtype: t, shape: s, offset: 8 + length + o[0], length: entryLength)
             }
             parsed = (all, obj["__metadata__"] as? [String: String] ?? [:], Int(size.st_size))
         } catch {
@@ -145,6 +163,16 @@ public final class BlockStream {
     }
 
     // MARK: Single tensors
+
+    static func dtypeWidth(_ name: String) -> Int? {
+        switch name {
+        case "F32", "I32": return 4
+        case "F16", "BF16": return 2
+        case "I8", "U8": return 1
+        case "I64": return 8
+        default: return nil
+        }
+    }
 
     static func dtype(_ name: String) throws -> DType {
         switch name {
@@ -247,10 +275,18 @@ public final class BlockStream {
 
     /// int8 -> the unsigned form MLX stores (value + 128), in place.
     static func flipSign(_ p: UnsafeMutableRawPointer, _ n: Int) {
-        let words = p.assumingMemoryBound(to: UInt64.self)
-        for i in 0 ..< n / 8 { words[i] ^= 0x8080_8080_8080_8080 }
-        let rest = p.assumingMemoryBound(to: UInt8.self)
-        for i in n / 8 * 8 ..< n { rest[i] ^= 0x80 }
+        let bytes = p.assumingMemoryBound(to: UInt8.self)
+        var i = 0
+        if Int(bitPattern: p) % MemoryLayout<UInt64>.alignment == 0 {
+            let words = p.assumingMemoryBound(to: UInt64.self)
+            let wordCount = n / 8
+            for w in 0 ..< wordCount { words[w] ^= 0x8080_8080_8080_8080 }
+            i = wordCount * 8
+        }
+        while i < n {
+            bytes[i] ^= 0x80
+            i += 1
+        }
     }
 
     private func start(_ prefix: String, skip: String?) -> Job {

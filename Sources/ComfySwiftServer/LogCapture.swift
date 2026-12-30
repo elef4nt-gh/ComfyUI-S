@@ -76,6 +76,11 @@ final class LogCapture: @unchecked Sendable {
         lock.unlock()
     }
 
+    func isSubscribed(_ client: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return subscribers.contains(client)
+    }
+
     func clear() { lock.lock(); entries.removeAll(); live = nil; lock.unlock() }
 
     static let size: [String: Int] = ["cols": 120, "rows": 40]
