@@ -11,6 +11,11 @@ enum WSOut: Sendable {
 final class Hub: @unchecked Sendable {
     private let lock = NSLock()
     private var clients: [String: (token: UUID, continuation: AsyncStream<WSOut>.Continuation)] = [:]
+    private let logCapture: LogCapture
+
+    init(logCapture: LogCapture = .shared) {
+        self.logCapture = logCapture
+    }
 
     func register(_ id: String) -> (stream: AsyncStream<WSOut>, token: UUID) {
         let (stream, cont) = AsyncStream<WSOut>.makeStream(bufferingPolicy: .bufferingNewest(500))
@@ -26,10 +31,12 @@ final class Hub: @unchecked Sendable {
     /// registered last may remove the client and its log subscription.
     func unregister(_ id: String, token: UUID) {
         lock.lock()
-        guard clients[id]?.token == token else { lock.unlock(); return }
+        defer { lock.unlock() }
+        guard clients[id]?.token == token else { return }
         clients.removeValue(forKey: id)?.continuation.finish()
-        lock.unlock()
-        LogCapture.shared.subscribe(id, false)
+        // Under the lock so a reconnect cannot register between removal and unsubscribe. Deadlock-safe:
+        // LogCapture.append releases its lock before calling deliver, and subscribe never calls into Hub.
+        logCapture.subscribe(id, false)
     }
 
     private func deliver(_ msg: WSOut, to: String?) {
